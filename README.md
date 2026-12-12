@@ -1,0 +1,129 @@
+# dictation-polish
+
+一键润色任意文本框里的听写文字。听写完，点一下悬浮的 **Polish** 按钮（或按 Ctrl+Alt+J / Cmd+Option+J），口头禅、重复和自我纠正被清理掉，结果原地替换原文。Ctrl/Cmd+Z 可以撤销。
+
+- 适用于任何 GUI 应用：Codex、浏览器里的 ChatGPT、Claude 桌面应用等。不依赖任何应用的内部结构。
+- 有选区时只润色选中的部分，否则润色整个文本框。
+- 拿不准时不粘贴：如果润色期间窗口切换了、文字被改了或结果看起来不对，会弹出结果窗口让你自己复制。
+- 只做最小改动：不加要求、不加模板、不翻译。
+
+设计细节见 [docs/design.md](docs/design.md)。
+
+## 平台状态
+
+| 平台 | 状态 |
+|---|---|
+| Linux X11 | 可用（开发平台）。不支持 Wayland。 |
+| Windows | 代码已写，尚未在 Windows 上测试（M4）。先运行 `scripts/proto_focus_free_windows.py`。 |
+| macOS | 只有 `polish` / `bench` 命令可用；AppKit 界面尚未实现（M5）。先运行 `scripts/proto_focus_free_macos.py`。 |
+
+## 安装
+
+需要 [uv](https://docs.astral.sh/uv/)。
+
+```bash
+uv tool install .
+```
+
+开发时：
+
+```bash
+uv sync
+uv run pytest
+uv run dictation-polish doctor --no-call
+```
+
+## 选择模型后端
+
+「后端」就是把草稿发给哪个模型来润色。正式使用的是 `openai`（直接调用 OpenAI API）；右键按钮可以在几个 GPT 模型之间切换。其余后端只用于测试，在配置文件里设置 `backend` 或用 `--backend` 临时指定：
+
+| 后端 | 需要什么 | 速度 |
+|---|---|---|
+| `openai`（默认，`gpt-6.2-sol`，推理强度 low） | `OPENAI_API_KEY`；按用量计费 | 约 2 秒 |
+| `claude-cli`（仅测试） | 已登录的 `claude` 命令（使用 Claude 订阅） | 约 3 秒 |
+| `codex-cli`（仅测试） | 已登录的 `codex` 命令（使用 ChatGPT 订阅） | 约 8 秒（每次启动 agent） |
+| `dummy`（仅测试） | 无；只删几个口头禅，用来离线试用界面 | — |
+
+**API key**：程序在登录时自启动，拿不到终端里 export 的变量，所以把 key 写进配置文件夹的 `.env`（Linux 是 `~/.config/dictation-polish/.env`）：
+
+```bash
+echo 'OPENAI_API_KEY=sk-...' > ~/.config/dictation-polish/.env
+chmod 600 ~/.config/dictation-polish/.env
+```
+
+已经存在的环境变量优先。
+
+先试一下后端是否可用（不涉及任何界面）：
+
+```bash
+echo "嗯，那个，帮我看一下，看一下这个函数为什么慢" | dictation-polish polish
+```
+
+## 使用
+
+```bash
+dictation-polish run          # 在后台启动
+dictation-polish autostart on # 登录时自动启动
+```
+
+1. 在文本框里听写。
+2. 可选：选中一部分文字。
+3. 点击 **Polish** 按钮或按热键。按钮变成「…」。
+4. 再点一次按钮或再按一次热键可以取消（不要用 Esc，它会传到应用里）。
+5. 完成后按钮闪一下 ✓。需要时按 Ctrl/Cmd+Z 撤销。
+
+右键按钮：切换 GPT 模型、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮、退出。
+
+其他命令：
+
+```text
+dictation-polish stop | show | hide | trigger
+dictation-polish polish [--backend X] [--model Y]   # stdin → stdout
+dictation-polish bench 样本目录 --backends openai,claude-cli --runs 3
+dictation-polish doctor [--no-call] [--interactive]
+dictation-polish config
+```
+
+`trigger` 让正在运行的实例立即润色，可以绑定到桌面快捷键（例如热键和某个应用冲突时）。
+
+## 配置
+
+运行 `dictation-polish config` 查看配置文件位置。首次运行时会创建带注释的默认配置：
+
+- Windows：`%APPDATA%\dictation-polish\config.toml`
+- macOS：`~/Library/Application Support/dictation-polish/config.toml`
+- Linux：`~/.config/dictation-polish/config.toml`
+
+常改的设置：`backend`、`hotkey`、`[openai] model / reasoning_effort`、`[timing]`（某个应用反应慢时调大）。修改后重启：`dictation-polish stop && dictation-polish run`。
+
+### 术语表
+
+在配置文件夹里创建 `glossary.txt`，每行一个术语，或用 `听错的词 -> 正确的词` 纠正常见的听写错误：
+
+```text
+Claude
+clawed -> Claude
+pie test -> pytest
+# 井号后是注释
+```
+
+修改后立即生效。
+
+## 隐私与注意事项
+
+- 草稿会发送给你选择的模型后端。
+- 工具通过剪贴板读写文字。**系统剪贴板历史**（Windows 的 Win+V、macOS 的剪贴板管理器）会记录草稿和润色结果。
+- 只保存和恢复剪贴板里的文字。如果润色时剪贴板里是图片或文件，润色后它会被清空。
+- 日志默认不记录任何文字内容（`[log] include_text = false`）。API key 不会写入配置或日志。
+
+## 常见问题
+
+先运行 `dictation-polish doctor`，它会逐项检查并给出提示。
+
+- **按了没反应 / 显示「nothing to polish」**：应用复制得慢，调大 `[timing] copy_wait` 和 `select_all_copy_wait`。
+- **总是弹出结果窗口（「text changed」）**：润色期间不要点击文本框；如果是应用粘贴慢，调大 `[timing] paste_restore_delay`。
+- **codex-cli 报错「model is not supported」**：`~/.codex/config.toml` 里的默认模型你的 ChatGPT 登录不能用。在本工具的配置里设置 `[codex_cli] model`，可用的模型用 `codex debug models` 查看。
+- **openai 报错「OPENAI_API_KEY is not set」**：检查配置文件夹里的 `.env`。
+- **Linux 上热键无效**：检查是否是 Wayland 会话（`echo $XDG_SESSION_TYPE`）；需要在登录界面选择「Ubuntu on Xorg」。
+- **macOS**：需要在「系统设置 → 隐私与安全性」中给终端或 Python 授予「辅助功能」和「输入监控」权限。
+- 日志在配置文件夹的 `logs/` 下，或右键按钮 → Open log folder。

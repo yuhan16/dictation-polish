@@ -1,0 +1,47 @@
+# 手动测试清单
+
+每个系统都在三个应用里测试：**Codex**、**浏览器中的 ChatGPT**、**Claude 桌面应用**。Linux 上额外用 gnome-text-editor 做开发替身。
+
+开始前：
+
+```bash
+dictation-polish doctor --interactive
+```
+
+所有项目应为 PASS（或有说明的 SKIP）。为了不花钱，可以先把 `backend` 设为 `dummy`（仅测试用）测界面，再换回 `openai` 测一遍整框和选区。
+
+## 准备（每个系统一次）
+
+- [ ] Windows：`python scripts\proto_focus_free_windows.py`，记录变体 A 是否可用；不行再试 `--subclass`（变体 B）。
+- [ ] macOS：`python scripts/proto_focus_free_macos.py`，记录面板点击后前台应用是否不变。
+- [ ] `dictation-polish run`，按钮出现在屏幕右下角，可以拖动；重启后位置保持。
+
+## 每个应用
+
+| # | 步骤 | 预期 | Codex | ChatGPT | Claude |
+|---|---|---|---|---|---|
+| 1 | 听写一段，不选中，点按钮 | 整个文本框被替换；按钮闪 ✓ | | | |
+| 2 | 只选中中间一句，按热键 | 只有选中部分被替换 | | | |
+| 3 | 点按钮后在「…」状态再点一次 | 显示「cancelled」，文字不变 | | | |
+| 4 | 按热键后在「…」状态再按一次热键 | 同上 | | | |
+| 5 | 点按钮后立刻切换到别的窗口 | 不粘贴；弹出结果窗口「window changed」 | | | |
+| 6 | 点按钮后立刻在文本框里打字 | 不粘贴；弹出结果窗口「text changed」 | | | |
+| 7 | 粘贴成功后按 Ctrl/Cmd+Z | 恢复原来的草稿 | | | |
+| 8 | 润色一段长的、多要点的听写 | 结果是目标句 + 列表；**消息没有被发送出去** | | | |
+| 9 | 润色前复制一段文字 X；润色后粘贴 | 粘贴出来的是 X（剪贴板已恢复） | | | |
+| 10 | 润色期间复制一段文字 Y；结束后粘贴 | 粘贴出来的是 Y | | | |
+| 11 | 空文本框里点按钮 | 按钮显示「nothing to polish」 | | | |
+
+## 系统级
+
+- [ ] `dictation-polish autostart on`，重启（或注销再登录）后按钮自动出现。
+- [ ] `dictation-polish hide` / `show` / `stop` 都生效；`stop` 后再 `run` 可以重新启动。
+- [ ] 右键菜单切换模型后，`config.toml` 中 `[openai]` 的 `model` 一行被更新，注释保留。
+- [ ] 后端出错时（例如临时断网），按钮显示简短的错误；右键菜单里有「Last: …」。
+- [ ] 日志文件中每次润色一行，不含文字内容。
+
+## 记录
+
+| 系统 | 日期 | 结果 / 问题 |
+|---|---|---|
+| | | |
