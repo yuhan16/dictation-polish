@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 # OpenAI models offered in the menu, besides whatever config.toml sets.
 # The test-only backends (codex-cli, claude-cli, dummy) are set in config.toml.
-MENU_MODELS = ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-5.6-luna"]
+MENU_MODELS = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-5.6-luna"]
 
 FLASH_MS = 1200
 NOTE_MS = 2500

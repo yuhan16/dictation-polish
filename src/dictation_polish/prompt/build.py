@@ -24,7 +24,14 @@ class Request:
         return f"{self.system}\n\n---\n\n{self.user}"
 
 
-def polish_rules() -> str:
+def polish_rules(config_dir: Path | None = None) -> str:
+    """The polishing rules: ``polish.md`` in the config folder if the user made one, else the built-in."""
+    if config_dir is not None:
+        custom = config_dir / "polish.md"
+        if custom.is_file():
+            text = custom.read_text(encoding="utf-8")
+            if text.strip():
+                return text
     return resources.files("dictation_polish.prompt").joinpath("polish.md").read_text("utf-8")
 
 
@@ -69,8 +76,9 @@ def estimate_tokens(text: str) -> int:
     return int(cjk + (len(text) - cjk) / 3.5) + 1
 
 
-def build_request(draft: str, glossary: list[tuple[str | None, str]] | None = None) -> Request:
-    system = polish_rules().rstrip()
+def build_request(draft: str, glossary: list[tuple[str | None, str]] | None = None,
+                  rules: str | None = None) -> Request:
+    system = (rules if rules is not None else polish_rules()).rstrip()
     block = glossary_block(glossary or [])
     if block:
         system += "\n\n" + block

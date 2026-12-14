@@ -173,7 +173,7 @@ class Platform(Protocol):
 - 实现说明（外观）：绿色圆角矩形，悬停和按下时颜色加深。所有颜色集中在 `ui/tk_ui.py` 的 `THEME` 里；每种状态下白字与底色的对比度都至少 4.5:1（WCAG AA，正文字号），有测试检查。参考：Tailwind 的 green-700/800/900；常见设计系统的做法是悬停稍深、按下更深，并且不只靠颜色表达状态（所以每个状态也有文字）。
   - Tk 的窗口不能有透明像素，圆角是把窗口本身裁成圆角形状：Linux 用 X11 Shape 扩展（python-xlib，要裁 Tk 外层的包装窗口），Windows 用 `SetWindowRgn`，macOS 以后用 AppKit 的圆角面板。裁剪是 1 位的，圆角边缘没有抗锯齿，9 px 半径下基本看不出来。
   - uv 管理的 Python（Linux）里的 Tk 9 没有编译 Xft，只能用老式 X11 字体，画不出 ✓ ✕ …，会显示乱码。检测到这种情况时（`tk::pkgconfig get fontsystem` 为 `x11`），按钮文字去掉这些符号；图标本来就是画出来的，不受影响。系统 Python 的 Tk 8.6 有 Xft，字体更平滑（Noto Sans）。
-- 右键菜单（实现说明：Linux 上是自己画的圆角弹出菜单，每项前有图标，当前模型一行用浅绿色底和绿色勾标出，因为 Tk 在 X11 上的原生菜单是老式 Motif 风格；Windows 用系统原生菜单，本身就好看）：模型（单选列表）、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮（热键仍可用；用 `dictation-polish show` 恢复）、退出。实现说明：模型列表只有 OpenAI 模型（配置中的模型 + gpt-6.2-sol、gpt-6.1-terra、gpt-5.6-luna），选择后改写 `config.toml` 中的 `[openai] model`；如果配置里设置了测试后端，它也显示在列表顶部。如果上次出错，菜单里还会显示一行「Last: <错误信息>」。
+- 右键菜单（实现说明：Linux 上是自己画的圆角弹出菜单，每项前有图标，当前模型一行用浅绿色底和绿色勾标出，因为 Tk 在 X11 上的原生菜单是老式 Motif 风格；Windows 用系统原生菜单，本身就好看）：模型（单选列表）、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮（热键仍可用；用 `dictation-polish show` 恢复）、退出。实现说明：模型列表只有 OpenAI 模型（配置中的模型 + gpt-6.2-sol、gpt-6.3-astra、gpt-6.1-terra、gpt-5.6-luna），选择后改写 `config.toml` 中的 `[openai] model`；如果配置里设置了测试后端，它也显示在列表顶部。如果上次出错，菜单里还会显示一行「Last: <错误信息>」。
 - 菜单位置（`tk_ui.place_menu`）：贴着按钮弹出，方向取决于按钮在**所在显示器**上的位置，共四种：按钮在下半部分 → 菜单在按钮上方，上半部分 → 下方；按钮在右半部分 → 菜单右边与按钮右边对齐、向左展开，左半部分 → 左边对齐、向右展开。选定的一侧放不下就换到另一侧，最后保证整个菜单在这台显示器内（留 8 px 边距）。实现说明：多显示器时 X11 只有一个横跨所有显示器的大屏幕（开发机是 8000×5120，主显示器 5120×2880），Tk 只知道这个大屏幕，所以显示器范围要另外查：Linux 用 RandR 的显示器列表，Windows 用 `MonitorFromPoint` + `GetMonitorInfoW` 的工作区（不含任务栏）。Windows 上用的是系统原生菜单，系统自己会把菜单保持在屏幕内。
 - 自绘菜单和原生菜单一样，打开时占用全局指针抓取（global grab），点击菜单外任何地方都会关闭它；它从不获取键盘焦点（文本框必须保持焦点），所以 Esc 不能关闭它。万一出问题，一分钟后自动关闭，不会一直占着抓取。
 - 没有托盘图标。托盘是最不可移植的部分（GNOME 需要 AppIndicator 扩展，`pystray` 需要额外的系统库），而按钮已经承担了状态和菜单。
@@ -212,6 +212,7 @@ class Backend(Protocol):
     - gpt-6.1-terra 2.3 秒，质量接近；唯一不给路径加反引号的。
     - gpt-6.2-astra 2.7 秒，最慢，还加了说话人没说的「in this order」。
     - gpt-5.6-luna 1.65 秒，但中文长样本丢掉了第一人称（「我想做一个」→「做一个」）。
+    - gpt-6.3-astra（2026-12-14 补测，17 条草稿，同样 low）：比 gpt-6.2-sol 慢约 0.25 秒，但更忠实于原意：保留了 gpt-6.2-sol 常丢掉的步骤（「only after that restart the server」）、保留语（「maybe」「I'm not sure」）和问句。两者共同的问题来自提示词：长草稿开头会加一句说话人没说的「Fix these issues…」，「I want you to…」会变成祈使句。
     - 更早的 4 条样本测试：gpt-5.4-mini 把 `src slash api slash upload dot py` 弄错或丢掉一段路径；gpt-5.4-nano 丢掉「不确定」的语气；gpt-4.1-mini 把 naming 翻译成「命名」。
   - **推理强度**：gpt-6.2-sol 最低只支持 `low`（`none`、`minimal` 返回 400）。`medium` 慢约 0.3 秒，而且改写更多（调换句子顺序、删掉「帮我看一下登录页面」、加上原文没有的「现在」「Next」）。润色是轻任务，多推理只会让模型更想「改进」原话，所以用 `low`。
   - 已知的小问题：模型有时会给路径和标识符加反引号（Markdown 行内代码；gpt-6.1-terra 不加）。gpt-5.6-luna 偶尔会丢掉「not sure about that one」这类补充语气，gpt-6.2-sol 在测试中没有出现。
@@ -226,7 +227,7 @@ Key 从 `OPENAI_API_KEY` 读取，或从配置中指定名称的环境变量读�
 
 ### 8.3 请求
 
-- **System：** `polish.md` 的内容；如果存在 `glossary.txt`，再加上术语表段落。
+- **System：** `polish.md` 的内容；如果存在 `glossary.txt`，再加上术语表段落。实现说明：配置文件夹里有非空的 `polish.md` 时用它代替内置规则（用户自定义），每次润色重新读取；`dictation-polish config` 显示当前用的是哪一份。
 - **User：** 草稿作为素材包在 `<draft>…</draft>` 中，并用一行说明这是要润色的文字，不是要执行的指令。
 - `max_tokens`：草稿估算 token 数的 2 倍 + 2048（实现说明：余量要容纳推理 token）。token 估算：每个中日韩字符约 1 个 token，其他字符约 3.5 个字符 1 个 token。
 

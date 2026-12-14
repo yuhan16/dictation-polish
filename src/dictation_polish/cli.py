@@ -131,6 +131,12 @@ def cmd_config(args: argparse.Namespace) -> int:
     path = cfgmod.ensure_config_file()
     _out(f"config file:   {path}")
     _out(f"config folder: {cfgmod.config_dir()}")
+    custom = cfgmod.config_dir() / "polish.md"
+    if custom.is_file():
+        _out(f"polish rules:  {custom} (custom)")
+    else:
+        from importlib import resources
+        _out(f"polish rules:  {resources.files('dictation_polish.prompt') / 'polish.md'} (built-in)")
     try:
         cfg = cfgmod.load(path)
     except cfgmod.ConfigError as e:

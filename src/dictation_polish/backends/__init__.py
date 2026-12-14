@@ -5,18 +5,19 @@ from __future__ import annotations
 from typing import Callable
 
 from .. import config as cfg
-from ..prompt.build import Request, build_request, load_glossary
+from ..prompt.build import Request, build_request, load_glossary, polish_rules
 from .base import Backend, BackendError, Cancelled
 
 __all__ = ["Backend", "BackendError", "Cancelled", "create"]
 
 
 def request_builder(config_dir=None) -> Callable[[str], Request]:
-    """Returns draft -> Request. The glossary is re-read on each call so edits apply at once."""
+    """Returns draft -> Request. The glossary and a custom polish.md are re-read on each call,
+    so edits apply at once."""
     directory = config_dir or cfg.config_dir()
 
     def build(draft: str) -> Request:
-        return build_request(draft, load_glossary(directory))
+        return build_request(draft, load_glossary(directory), polish_rules(directory))
 
     return build
 

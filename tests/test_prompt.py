@@ -11,6 +11,16 @@ def test_rules_load_and_contain_examples():
     assert "周四下班前" in rules
 
 
+def test_custom_polish_md_in_config_folder(tmp_path):
+    assert build.polish_rules(tmp_path) == build.polish_rules()  # no file: built-in
+    (tmp_path / "polish.md").write_text("   \n", encoding="utf-8")
+    assert build.polish_rules(tmp_path) == build.polish_rules()  # blank file: built-in
+    (tmp_path / "polish.md").write_text("My own rules.", encoding="utf-8")
+    assert build.polish_rules(tmp_path) == "My own rules."
+    from dictation_polish.backends import request_builder
+    assert request_builder(tmp_path)("hi").system.startswith("My own rules.")
+
+
 def test_request_wraps_draft_as_material():
     req = build.build_request("hello <b>")
     assert "<draft>\nhello <b>\n</draft>" in req.user
