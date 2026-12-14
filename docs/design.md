@@ -420,7 +420,7 @@ dictation-polish = "dictation_polish.cli:main"
 dictation-polishw = "dictation_polish.cli:main"
 ```
 
-`tkinter` 随 Python 一起提供，包括 uv 管理的 Python 版本。开发环境：`uv sync`（uv 管理的 Python 3.13）。安装：`uv tool install .`（以后从 git 安装）。
+`tkinter` 随 Python 一起提供，包括 uv 管理的 Python 版本。两种运行方式都用独立虚拟环境：测试和开发时 `uv sync` + `uv run`（项目内 `.venv`，uv 管理的 Python 3.13）；稳定后 `uv tool install .`（uv 的工具目录，以后从 git 安装）。详见 README「安装」。
 
 ## 15. 里程碑
 

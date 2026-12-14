@@ -19,19 +19,30 @@
 
 ## 安装
 
-需要 [uv](https://docs.astral.sh/uv/)。
+需要 [uv](https://docs.astral.sh/uv/)。两种方式都不碰系统 Python，依赖装在独立的虚拟环境里。
+
+**方式一：在项目文件夹里运行（测试和开发阶段推荐）**
+
+依赖装在项目自己的 `.venv` 里，改了代码立即生效。
+
+```bash
+uv sync
+uv run dictation-polish doctor --no-call
+uv run dictation-polish run
+uv run pytest
+```
+
+这种方式下，本文其余命令都要加 `uv run` 前缀。`uv run dictation-polish autostart on` 会把 `.venv` 里的程序路径写进登录启动项，所以之后移动项目文件夹或删除 `.venv` 会让自启动失效，需要重新执行一次。
+
+**方式二：安装成独立工具（稳定后日常使用）**
 
 ```bash
 uv tool install .
 ```
 
-开发时：
+uv 为它单独建一个环境，放在 uv 的工具目录里（`uv tool dir` 显示位置，例如 Linux 上是 `~/.local/share/uv/tools/`），并把 `dictation-polish` 命令放到 `~/.local/bin`（Windows：`%USERPROFILE%\.local\bin`）。安装的是代码的一份拷贝：改了代码后要执行 `uv tool install --reinstall .` 才生效。卸载：`uv tool uninstall dictation-polish`。
 
-```bash
-uv sync
-uv run pytest
-uv run dictation-polish doctor --no-call
-```
+两种方式共用同一个配置文件夹（见「配置」）。
 
 ## 选择模型后端
 
@@ -68,9 +79,9 @@ dictation-polish autostart on # 登录时自动启动
 
 1. 在文本框里听写。
 2. 可选：选中一部分文字。
-3. 点击 **Polish** 按钮或按热键。按钮变成「…」。
+3. 点击 **Polish** 按钮或按热键。按钮变成深灰色的「Polishing…」，图标转圈。
 4. 再点一次按钮或再按一次热键可以取消（不要用 Esc，它会传到应用里）。
-5. 完成后按钮闪一下 ✓。需要时按 Ctrl/Cmd+Z 撤销。
+5. 完成后按钮短暂显示「Done」。需要时按 Ctrl/Cmd+Z 撤销。
 
 右键按钮：切换 GPT 模型、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮、退出。
 
@@ -93,6 +104,8 @@ dictation-polish config
 - Windows：`%APPDATA%\dictation-polish\config.toml`
 - macOS：`~/Library/Application Support/dictation-polish/config.toml`
 - Linux：`~/.config/dictation-polish/config.toml`
+
+这是各系统存放用户设置的惯例位置（Linux 遵循 XDG 规范）。配置文件夹在项目之外，里面还有 `.env`（API key）、`glossary.txt`、日志和单实例锁文件。重装、更新或删除代码都不影响它，也不会进 git。
 
 常改的设置：`backend`、`hotkey`、`[openai] model / reasoning_effort`、`[timing]`（某个应用反应慢时调大）。修改后重启：`dictation-polish stop && dictation-polish run`。
 
