@@ -12,7 +12,7 @@
 |---|---|---|
 | Linux（X11） | Ctrl+Alt+J | 可用。不支持 Wayland。 |
 | Windows | Ctrl+Alt+J | 可用。新的右键菜单和设置窗口尚未在 Windows 上测试。 |
-| macOS | Cmd+Option+J | 功能已写完，尚未在 Mac 上测试。需要授予「辅助功能」权限。 |
+| macOS | Cmd+Option+J | 可用。需要授予「辅助功能」权限。 |
 
 三个系统的安装和使用命令相同，程序会自动识别当前系统。
 

@@ -157,7 +157,7 @@ class Platform(Protocol):
 1. **每个系统上不抢焦点的按钮。** 这是按钮流程的核心。如果某个系统上做不到，退路：该系统只用热键。
    - Linux（GNOME/X11）：已验证。点击按钮后测试窗口仍在前台，流程正常粘贴。
    - Windows：已可用，只设扩展样式。如果某台机器上点击仍会抢焦点，再对 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。用 `doctor --interactive` 检查。
-   - macOS：非激活 `NSPanel`，待在 Mac 上确认。
+   - macOS：非激活 `NSPanel`，2026-12-19 在 Mac 上可用。
    - 早期的两个原型脚本（`scripts/`）已于 2026-12-19 删除，正式程序已经覆盖。
 2. **macOS 用 AppKit 写 UI。** 在一个进程里同时跑 Tk 和 Cocoa 事件循环不可靠，所以 macOS 有自己的小 `ui/macos_ui.py`（面板按钮、菜单、结果窗口），完全不用 Tk。controller 和 core 共用。
 3. **时序。** 有些应用（Electron、浏览器）在模拟按键和读取剪贴板之间需要短暂延迟。延迟值放在配置里，有合理的默认值。
@@ -440,7 +440,7 @@ dictation-polishw = "dictation_polish.cli:main"
 | M2 | `core/cycle.py` + 假对象 + 完整场景测试 | Linux | 完成 |
 | M3 | Linux X11 平台 + Tk 按钮 + 热键 + 结果窗口：在 gedit 中端到端可用 | Linux（开发替身） | 完成：在自己的测试窗口和 gnome-text-editor（GTK4）中验证 |
 | M4 | Windows 平台、不抢焦点的 Tk 按钮、自启动、`doctor`、日志 | **Windows，由我测试** | 2026-12-19 在 Windows 上可用；右键菜单改为自绘，待确认 |
-| M5 | macOS 平台 + AppKit UI、`doctor` 中的权限检查、LaunchAgent | **macOS，由我测试** | 已写（2026-12-19），未在 Mac 上运行 |
+| M5 | macOS 平台 + AppKit UI、`doctor` 中的权限检查、LaunchAgent | **macOS，由我测试** | 2026-12-19 在 Mac 上可用；清单中的其余项目待测 |
 | M6 | 术语表、菜单、README、手动检查清单；精简 my-skills 中的 `voice-to-prompt` | 全部 | 术语表、菜单（OpenAI 和 DeepSeek 模型）、README、清单已完成；`voice-to-prompt` 未改 |
 
 ## 16. 之后对 my-skills 的修改
