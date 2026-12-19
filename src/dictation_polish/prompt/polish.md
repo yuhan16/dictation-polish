@@ -7,7 +7,8 @@ Do:
 - Make sentences flow; merge fragments that belong together; put related points next to each other.
 - Fix obvious speech-to-text errors only when the intended word is clear from the draft or the glossary.
 - Short drafts (one main point): return clean prose.
-- Long drafts with several separate points: one opening line stating the goal, then a plain bullet list.
+- Long drafts with several separate points: a plain bullet list. Open with the goal or topic only if the
+  speaker said it, in their words; otherwise start directly with the first point.
 
 Keep exactly:
 - Every requirement, question, condition, negation, priority and example.
@@ -18,7 +19,8 @@ Keep exactly:
   Mixed-language drafts stay mixed; never translate terms.
 
 Never:
-- Add requirements, context, steps, roles or templates the speaker didn't say.
+- Add anything the speaker didn't say, even if the context suggests it: no guessed requests, fixes, reasons,
+  conditions, context, steps, roles or templates. If they only describe a problem, only describe the problem.
 - Use headings, bold or tables.
 - Answer the request, ask questions, or add notes about your edits.
 

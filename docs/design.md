@@ -212,7 +212,7 @@ class Backend(Protocol):
     - gpt-6.1-terra 2.3 秒，质量接近；唯一不给路径加反引号的。
     - gpt-6.2-astra 2.7 秒，最慢，还加了说话人没说的「in this order」。
     - gpt-5.6-luna 1.65 秒，但中文长样本丢掉了第一人称（「我想做一个」→「做一个」）。
-    - gpt-6.3-astra（2026-12-14 补测，17 条草稿，同样 low）：比 gpt-6.2-sol 慢约 0.25 秒，但更忠实于原意：保留了 gpt-6.2-sol 常丢掉的步骤（「only after that restart the server」）、保留语（「maybe」「I'm not sure」）和问句。两者共同的问题来自提示词：长草稿开头会加一句说话人没说的「Fix these issues…」，「I want you to…」会变成祈使句。
+    - gpt-6.3-astra（2026-12-14 补测，17 条草稿，同样 low）：比 gpt-6.2-sol 慢约 0.25 秒，但更忠实于原意：保留了 gpt-6.2-sol 常丢掉的步骤（「only after that restart the server」）、保留语（「maybe」「I'm not sure」）和问句。两者共同的问题来自提示词：长草稿开头会加一句说话人没说的「Fix these issues…」（2026-12-19 已改提示词，见第 9 节），「I want you to…」会变成祈使句。
     - 更早的 4 条样本测试：gpt-5.4-mini 把 `src slash api slash upload dot py` 弄错或丢掉一段路径；gpt-5.4-nano 丢掉「不确定」的语气；gpt-4.1-mini 把 naming 翻译成「命名」。
   - **推理强度**：gpt-6.2-sol 最低只支持 `low`（`none`、`minimal` 返回 400）。`medium` 慢约 0.3 秒，而且改写更多（调换句子顺序、删掉「帮我看一下登录页面」、加上原文没有的「现在」「Next」）。润色是轻任务，多推理只会让模型更想「改进」原话，所以用 `low`。
   - 已知的小问题：模型有时会给路径和标识符加反引号（Markdown 行内代码；gpt-6.1-terra 不加）。gpt-5.6-luna 偶尔会丢掉「not sure about that one」这类补充语气，gpt-6.2-sol 在测试中没有出现。
@@ -247,6 +247,8 @@ Key 从 `OPENAI_API_KEY` 读取，或从配置中指定名称的环境变量读�
 保存在一个文件中（`src/dictation_polish/prompt/polish.md`），由工具读取，并被精简后的 `voice-to-prompt` skill 引用。**规则本身用英文写**（这是给模型的提示词，不是项目文档）。输出跟随草稿的语言。
 
 与旧的 SKILL.md 规则相比，这一版**删除了**：猜测意图（例如把「这个能优化吗」变成「先分析」）、提出澄清问题、解析或替换指代、插入占位符。**保留了**：删除口头禅、应用自我纠正、保留否定、条件、偏好、数字、名称和路径，以及「只输出文字」。
+
+**不添加说话人没说的内容**（2026-12-19）：原规则要求长草稿以一句目标开头，说话人没说目标时模型就会自己编一句。现在只有说话人说了目标或主题才写开头句，并明确禁止猜测请求、修改办法、原因等。用 112 条虚构草稿、两个 GPT 模型对比：长草稿中编造的开头从 112 个输出里的 20 个降到 2 个，列表的使用和长度基本不变。
 
 规则全文见 `polish.md`；两个示例也放在文件末尾，并作为测试用例（`tests/test_prompt.py` 检查它们能通过输出检查）：
 
@@ -449,7 +451,7 @@ dictation-polishw = "dictation_polish.cli:main"
 | 默认后端 | `openai` + `gpt-6.2-sol` + `low`（实测质量最好，速度在目标内） | 在更多真实听写上跑完 `bench` 之后 |
 | 保留 `codex-cli` / `claude-cli` | 保留，仅测试用 | 确认不再需要对比时删除 |
 | 热键 | Ctrl+Alt+J / Cmd+Option+J | 与某个应用冲突时 |
-| 长草稿的格式 | 目标句 + 列表 | 如果我觉得列表没用；可加 `style = clean` 设置关闭 |
+| 长草稿的格式 | 列表；说话人说了目标或主题时才有开头句 | 如果我觉得列表没用；可加 `style = clean` 设置关闭 |
 | Windows 热键用 `pynput` 还是 `RegisterHotKey` | `pynput` | 如果热键漏到应用里并触发了什么 |
 | Windows 不抢焦点的实现 | 只设扩展样式 | 原型脚本显示需要处理 `WM_MOUSEACTIVATE` 时 |
 | Wayland 支持 | 无 | 如果某台听写机器使用 Wayland |
