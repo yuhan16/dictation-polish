@@ -44,7 +44,7 @@ def _star(cx: float, cy: float, outer: float, inner: float) -> list[Point]:
     return pts
 
 
-def _shapes(name: str, frame: int) -> list[tuple[str, list[Point]]]:
+def shapes(name: str, frame: int) -> list[tuple[str, list[Point]]]:
     """("line", polyline) strokes and ("fill", polygon) areas, on the 24-unit grid."""
     if name == "sparkles":
         return [("fill", _star(10, 14, 8.5, 2.4)), ("fill", _star(18.5, 5.5, 4, 1.2))]
@@ -99,15 +99,15 @@ def mask(name: str, size: int, frame: int = 0, stroke: float = 2.0) -> tuple[tup
     """Coverage (0..1) for each pixel of a ``size`` x ``size`` icon."""
     k = size / 24.0
     half = stroke * k / 2
-    shapes = []
-    for kind, pts in _shapes(name, frame):
+    parts = []
+    for kind, pts in shapes(name, frame):
         pts = [(x * k, y * k) for x, y in pts]
         if kind == "fill":
             pts = pts + [pts[0]]
         segs = list(zip(pts, pts[1:], strict=False))
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         pad = half + 1
-        shapes.append((kind, pts, segs, (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)))
+        parts.append((kind, pts, segs, (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)))
 
     rows = []
     for y in range(size):
@@ -116,7 +116,7 @@ def mask(name: str, size: int, frame: int = 0, stroke: float = 2.0) -> tuple[tup
         for x in range(size):
             cx = x + 0.5
             cov = 0.0
-            for kind, pts, segs, (x0, y0, x1, y1) in shapes:
+            for kind, pts, segs, (x0, y0, x1, y1) in parts:
                 if not (x0 <= cx <= x1 and y0 <= cy <= y1):
                     continue
                 d = min(_seg_dist(cx, cy, a, b) for a, b in segs)

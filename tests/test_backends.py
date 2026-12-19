@@ -177,3 +177,36 @@ def test_openai_request_body(monkeypatch):
 
     make("openai", model="gpt-4.1-mini", reasoning_effort="").polish("x", threading.Event())
     assert "reasoning_effort" not in seen["body"]
+
+
+def test_deepseek_request_body(monkeypatch):
+    import json
+    from dictation_polish.backends import openai as oa
+
+    seen = {}
+    reply = {"choices": [{"finish_reason": "stop", "message": {"content": "Polished."}}]}
+
+    def fake_urlopen(req, timeout):
+        seen.update(url=req.full_url, body=json.loads(req.data), auth=req.get_header("Authorization"))
+        return _FakeHTTP(reply)
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds")
+    monkeypatch.setattr(oa.urllib.request, "urlopen", fake_urlopen)
+    assert make("deepseek").polish("um draft", threading.Event()) == "Polished."
+    assert seen["url"] == "https://api.deepseek.com/chat/completions"
+    assert seen["auth"] == "Bearer sk-ds"
+    assert seen["body"]["model"] == "deepseek-flash"
+    assert seen["body"]["reasoning_effort"] == "none"  # thinking off
+    assert seen["body"]["max_tokens"] > 0 and "max_completion_tokens" not in seen["body"]
+
+    reply["choices"][0]["finish_reason"] = "insufficient_system_resource"
+    with pytest.raises(BackendError, match="DeepSeek: result was cut off"):
+        make("deepseek").polish("um draft", threading.Event())
+
+
+def test_missing_key_names_the_file_to_edit(isolated_config_dir, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    with pytest.raises(BackendError) as e:
+        make("deepseek").polish("x", threading.Event())
+    assert "DEEPSEEK_API_KEY is not set" in str(e.value)
+    assert str(isolated_config_dir / ".env") in str(e.value)

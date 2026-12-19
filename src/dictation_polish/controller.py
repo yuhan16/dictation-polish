@@ -7,18 +7,21 @@ import os
 import subprocess
 import sys
 import threading
-import tkinter as tk
 from typing import Any, Callable
 
 from . import backends, config as cfgmod
 from .core.cycle import CycleResult, Outcome, PolishCycle
-from .platform.base import BasePlatform, HotkeyListener
+from .platform.base import BasePlatform
 
 log = logging.getLogger(__name__)
 
-# OpenAI models offered in the menu, besides whatever config.toml sets.
+# Models offered in the menu per backend, besides whatever config.toml sets.
 # The test-only backends (codex-cli, claude-cli, dummy) are set in config.toml.
-MENU_MODELS = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-5.6-luna"]
+MENU_MODELS = {
+    "openai": ["gpt-6.2-sol", "gpt-6.3-astra"],
+    "deepseek": ["deepseek-flash"],
+}
+MENU_TITLES = {"openai": "OpenAI", "deepseek": "DeepSeek"}
 
 FLASH_MS = 1200
 NOTE_MS = 2500
@@ -35,7 +38,7 @@ NOTE_LABELS = {
 
 
 ERROR_LABELS = ("No API key", "Bad API key", "No quota", "Timed out", "Rate limited", "Offline",
-                "Bad model", "Not installed", "Failed")
+                "Bad model", "Not installed", "No permission", "Failed")
 
 # Every text the button can show besides its own labels; its width fits them all.
 BUTTON_TEXTS = (*NOTE_LABELS.values(), "Not pasted", *ERROR_LABELS)
@@ -48,7 +51,9 @@ def short_error(message: str) -> str:
         return "No API key"
     if "http 401" in m or "api key" in m:
         return "Bad API key"
-    if "quota" in m:
+    if "permission" in m:
+        return "No permission"
+    if "quota" in m or "http 402" in m:  # 402: DeepSeek's "insufficient balance"
         return "No quota"
     if "timed out" in m or "timeout" in m:
         return "Timed out"
@@ -56,7 +61,7 @@ def short_error(message: str) -> str:
         return "Rate limited"
     if "network error" in m or "connection" in m:
         return "Offline"
-    if "model" in m and any(k in m for k in ("not found", "does not exist", "not supported", "set [")):
+    if "model" in m and any(k in m for k in ("not found", "not exist", "not supported", "set [")):
         return "Bad model"
     if "command not found" in m:
         return "Not installed"
@@ -72,7 +77,7 @@ class Controller:
         self.result_window = result_window
         self.log_dir = log_dir
         self.button: Any = None
-        self.hotkey: HotkeyListener | None = None
+        self.hotkey: Any = None
         self._lock = threading.Lock()
         self._cancel: threading.Event | None = None
         self._backend: backends.Backend | None = None
@@ -85,7 +90,7 @@ class Controller:
 
     def start_hotkey(self) -> None:
         try:
-            self.hotkey = HotkeyListener(self.cfg.hotkey, lambda: self.trigger("hotkey"))
+            self.hotkey = self.platform.make_hotkey(self.cfg.hotkey, lambda: self.trigger("hotkey"))
             self.hotkey.start()
             log.info("hotkey %s registered", self.cfg.hotkey)
         except Exception:
@@ -122,9 +127,12 @@ class Controller:
 
     def _run(self, source: str, cancel: threading.Event) -> None:
         try:
-            backend = self.backend()
-            cycle = PolishCycle(self.platform, backend, self.cfg.timing, self.cfg.max_chars)
-            result = cycle.run(cancel)
+            problem = self.platform.missing_permission()
+            if problem:
+                result = CycleResult(Outcome.ERROR, message=problem)
+            else:
+                cycle = PolishCycle(self.platform, self.backend(), self.cfg.timing, self.cfg.max_chars)
+                result = cycle.run(cancel)
         except Exception as e:
             log.exception("cycle crashed")
             result = CycleResult(Outcome.ERROR, message=f"{type(e).__name__}: {e}")
@@ -174,21 +182,18 @@ class Controller:
     # -- menu -----------------------------------------------------------------
 
     def build_menu(self, menu: Any) -> None:
-        """Fill a ``tk.Menu`` (Windows) or a ``tk_ui.PopupMenu`` (X11)."""
+        """Fill a ``tk_ui.PopupMenu`` or a ``macos_ui.PopupMenu``."""
         current = (self.cfg.backend, self.cfg.backend_model())
-        # Kept on self: the variable must outlive this call while the menu is open.
-        self._choice_var = choice = tk.StringVar(self.app.root, value=f"{current[0]}|{current[1]}")
-        menu.add_command(label="Model", state="disabled")
-        for name, model in self._menu_choices():
-            label = model if name == "openai" else f"{name} · {model}" if model else name
-            menu.add_radiobutton(label=label, variable=choice, value=f"{name}|{model}",
-                                 command=lambda n=name, m=model: self.select_backend(n, m))
+        for title, choices in self._menu_choices():
+            menu.add_command(label=title, state="disabled")
+            for name, model in choices:
+                menu.add_radiobutton(label=model or name, checked=(name, model) == current,
+                                     command=lambda n=name, m=model: self.select_backend(n, m))
         menu.add_separator()
 
         def command(label: str, action: Callable[[], None], icon: str, enabled: bool = True) -> None:
-            extra = {"icon": icon} if getattr(menu, "supports_icons", False) else {}
             menu.add_command(label=label, command=action, state="normal" if enabled else "disabled",
-                             **extra)
+                             icon=icon)
 
         command("Copy last original", lambda: self._copy(self.last_draft), "copy", bool(self.last_draft))
         command("Copy last result", lambda: self._copy(self.last_result), "copy", bool(self.last_result))
@@ -199,14 +204,17 @@ class Controller:
         command("Hide button (hotkey still works)", self.hide_button, "eye-off")
         command("Quit", self.app.quit, "power")
 
-    def _menu_choices(self) -> list[tuple[str, str]]:
-        models = list(MENU_MODELS)
-        configured = self.cfg.backend_model("openai")
-        if configured and configured not in models:
-            models.insert(0, configured)
-        out = [("openai", m) for m in models]
-        if self.cfg.backend != "openai":  # a test backend set in config.toml
-            out.insert(0, (self.cfg.backend, self.cfg.backend_model()))
+    def _menu_choices(self) -> list[tuple[str, list[tuple[str, str]]]]:
+        """(section title, [(backend, model), ...]) for the menu."""
+        out = []
+        if self.cfg.backend not in MENU_MODELS:  # a test backend set in config.toml
+            out.append((f"{self.cfg.backend} (test)", [(self.cfg.backend, self.cfg.backend_model())]))
+        for name, known in MENU_MODELS.items():
+            models = list(known)
+            configured = self.cfg.backend_model(name)
+            if configured and configured not in models:
+                models.insert(0, configured)
+            out.append((MENU_TITLES[name], [(name, m) for m in models]))
         return out
 
     def select_backend(self, name: str, model: str) -> None:
@@ -251,7 +259,7 @@ class Controller:
         if not self.button:
             return
         positions = dict(self.cfg.ui.get("button_position") or {})
-        positions[self.button.screen_key()] = [x, y]
+        positions[self.app.screen_key()] = [x, y]
         self.cfg.ui["button_position"] = positions
         if self.cfg.path:
             try:

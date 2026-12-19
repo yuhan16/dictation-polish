@@ -14,6 +14,8 @@ dictation-polish doctor --interactive
 
 - [ ] Windows：`python scripts\proto_focus_free_windows.py`，记录变体 A 是否可用；不行再试 `--subclass`（变体 B）。
 - [ ] macOS：`python scripts/proto_focus_free_macos.py`，记录面板点击后前台应用是否不变。
+- [ ] macOS：第一次运行时授予「辅助功能」权限并重启程序；授权前点按钮应显示「No permission」。
+- [ ] macOS：在 Chrome 里按 Cmd+Option+J，触发润色而不是打开控制台。
 - [ ] `dictation-polish run`，按钮出现在屏幕右下角，可以拖动；重启后位置保持。
 
 ## 每个应用
@@ -36,7 +38,8 @@ dictation-polish doctor --interactive
 
 - [ ] `dictation-polish autostart on`，重启（或注销再登录）后按钮自动出现。
 - [ ] `dictation-polish hide` / `show` / `stop` 都生效；`stop` 后再 `run` 可以重新启动。
-- [ ] 右键菜单切换模型后，`config.toml` 中 `[openai]` 的 `model` 一行被更新，注释保留。
+- [ ] 右键菜单切换模型后，`config.toml` 中的 `backend` 和对应部分（`[openai]` 或 `[deepseek]`）的 `model` 被更新，注释保留。
+- [ ] Windows：右键菜单是圆角自绘样式；点击其他应用或桌面时关闭；打开和关闭菜单后，文本框仍有焦点，可以直接打字。
 - [ ] 后端出错时（例如临时断网），按钮显示简短的错误；右键菜单里有「Last: …」。
 - [ ] 日志文件中每次润色一行，不含文字内容。
 

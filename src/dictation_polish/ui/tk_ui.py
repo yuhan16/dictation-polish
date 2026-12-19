@@ -15,40 +15,11 @@ from tkinter import font as tkfont
 from typing import Any, Callable
 
 from . import icons
+from .theme import LABELS, SIZES, STATE_ICONS, THEME
 
 log = logging.getLogger(__name__)
 
 POLL_MS = 10
-
-# All colors in one place (plan B, "busy stands out": Tailwind green, slate, red). White text on every button color has at least
-# 4.5:1 contrast (WCAG AA for normal-size text). See docs/design.md section 7.
-THEME: dict[str, Any] = {
-    "button": {
-        #          resting     hover       pressed     text
-        "idle": {"bg": "#15803d", "hover": "#166534", "pressed": "#14532d", "fg": "#ffffff"},
-        # Busy turns charcoal so "working, click to cancel" never looks like "ready".
-        "busy": {"bg": "#334155", "hover": "#1e293b", "pressed": "#0f172a", "fg": "#ffffff"},
-        "ok": {"bg": "#15803d", "hover": "#15803d", "pressed": "#15803d", "fg": "#ffffff"},
-        "note": {"bg": "#64748b", "hover": "#64748b", "pressed": "#64748b", "fg": "#ffffff"},
-        "fail": {"bg": "#b91c1c", "hover": "#b91c1c", "pressed": "#b91c1c", "fg": "#ffffff"},
-    },
-    "menu": {
-        "bg": "#ffffff", "fg": "#1f2937", "muted": "#6b7280", "icon": "#4b5563",
-        "hover": "#f1f5f9", "selected": "#dcfce7", "selected_hover": "#bbf7d0",
-        "check": "#15803d", "border": "#d1d5db", "separator": "#e5e7eb",
-    },
-}
-
-# Sizes in px at 96 dpi (scaled by the screen's DPI) and fonts in points.
-SIZES = {
-    "button_font": 12, "button_height": 34, "radius": 10, "icon": 16,
-    "menu_font": 11, "menu_small_font": 10, "menu_row_pad": 6,
-}
-
-# The button's width is fitted to the widest of these plus the controller's
-# status words (``fit_texts``), so keep all of them short.
-LABELS = {"idle": "Polish", "busy": "Polishing…", "ok": "Done", "fail": "Failed"}
-STATE_ICONS = {"idle": "sparkles", "busy": "spinner", "ok": "check", "note": "minus", "fail": "x"}
 
 # First installed family wins; Tk falls back to its default font.
 FONT_FAMILIES = ("Segoe UI", "SF Pro Text", "Inter", "Noto Sans", "Ubuntu", "Cantarell",
@@ -191,8 +162,15 @@ class TkApp:
             raise box["error"]
         return box.get("value")
 
+    def screen_key(self) -> str:
+        """Names the screen layout; the button position is saved per layout."""
+        return f"{self.root.winfo_screenwidth()}x{self.root.winfo_screenheight()}"
+
     def mainloop(self) -> None:
         self.root.mainloop()
+
+    def destroy(self) -> None:
+        self.root.destroy()
 
     def quit(self) -> None:
         self.call_soon(self.root.quit)
@@ -244,8 +222,10 @@ class FloatingButton:
         round_corners: Callable[[tk.Misc, int], None] | None = None,
         fit_texts: tuple[str, ...] = (),
         monitor_area: Callable[[int, int], Rect | None] | None = None,
+        mouse_down: Callable[[], bool] | None = None,
     ):
         self.app = app
+        self.mouse_down = mouse_down
         self.monitor_area = monitor_area
         self.on_click = on_click
         self.build_menu = build_menu
@@ -305,9 +285,6 @@ class FloatingButton:
     def _default_position(self) -> tuple[int, int]:
         sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
         return sw - self.width - 40, sh - self.height - 90
-
-    def screen_key(self) -> str:
-        return f"{self.win.winfo_screenwidth()}x{self.win.winfo_screenheight()}"
 
     def _reshape(self) -> None:
         """Cut the rounded corners (the size is fixed, so normally once)."""
@@ -393,25 +370,17 @@ class FloatingButton:
         return "break"
 
     def _menu(self, e: tk.Event) -> str:
-        if self.win.tk.call("tk", "windowingsystem") == "x11":
-            # Tk's own menu on X11 is drawn in the old Motif style; draw our own.
-            menu = PopupMenu(self.app.root, self.make_focus_free, self.round_corners)
-            self.build_menu(menu)
-            anchor = (self.win.winfo_rootx(), self.win.winfo_rooty(), self.width, self.height)
-            area = None
-            if self.monitor_area:
-                try:
-                    area = self.monitor_area(anchor[0] + anchor[2] // 2, anchor[1] + anchor[3] // 2)
-                except Exception:
-                    log.exception("could not find the button's monitor")
-            menu.popup(anchor, area)
-            return "break"
-        menu = tk.Menu(self.win, tearoff=0)  # native menu on Windows
+        # Tk's own menus look dated (Motif style on X11, classic Win32 on Windows), so draw one.
+        menu = PopupMenu(self.app.root, self.make_focus_free, self.round_corners, self.mouse_down)
         self.build_menu(menu)
-        try:
-            menu.tk_popup(e.x_root, e.y_root)
-        finally:
-            menu.grab_release()
+        anchor = (self.win.winfo_rootx(), self.win.winfo_rooty(), self.width, self.height)
+        area = None
+        if self.monitor_area:
+            try:
+                area = self.monitor_area(anchor[0] + anchor[2] // 2, anchor[1] + anchor[3] // 2)
+            except Exception:
+                log.exception("could not find the button's monitor")
+        menu.popup(anchor, area)
         return "break"
 
     # -- state (call from any thread) -----------------------------------------
@@ -441,42 +410,44 @@ class FloatingButton:
 
 
 class PopupMenu:
-    """A small rounded popup menu drawn with plain Tk widgets (used on X11).
+    """A small rounded popup menu drawn with plain Tk widgets (Windows and Linux).
 
-    It offers the subset of the ``tk.Menu`` API the controller uses
-    (``add_command``, ``add_radiobutton``, ``add_separator``), so the same
-    ``build_menu`` fills either one. A disabled command is drawn as a muted
-    line, which serves as a section header.
+    The controller fills it with ``add_command``, ``add_radiobutton`` and
+    ``add_separator``; macOS has a class with the same methods. A disabled
+    command without an icon is drawn as a muted line: a section header.
 
-    Like a native menu it takes a global grab while open, so a click anywhere
-    outside closes it. It never takes keyboard focus (the text box must keep
-    it), which is also why Escape can't close it.
+    Like a native menu it closes on a click anywhere outside. On X11 a global
+    grab delivers those clicks. Windows has no such grab for clicks in other
+    apps, so there ``mouse_down`` (the physical button state) is polled.
+    The menu never takes keyboard focus (the text box must keep it), which is
+    also why Escape can't close it.
     """
 
+    POLL_MS = 30
     AUTO_CLOSE_MS = 60_000  # never leave a grab behind
 
     def __init__(self, root: tk.Misc, make_focus_free: Callable[[tk.Misc], None] | None = None,
-                 round_corners: Callable[[tk.Misc, int], None] | None = None):
+                 round_corners: Callable[[tk.Misc, int], None] | None = None,
+                 mouse_down: Callable[[], bool] | None = None):
         self.root = root
+        self.mouse_down = mouse_down
         self.make_focus_free = make_focus_free
         self.round_corners = round_corners
         self.items: list[dict[str, Any]] = []
         self.win: tk.Toplevel | None = None
         self._auto_close: str | None = None
+        self._poll_job: str | None = None
 
-    # -- tk.Menu-compatible API -----------------------------------------------
-
-    supports_icons = True  # tk.Menu doesn't take ``icon``; callers check this
+    # -- filling ----------------------------------------------------------------
 
     def add_command(self, label: str, command: Callable[[], None] | None = None,
                     state: str = "normal", icon: str | None = None) -> None:
         self.items.append({"kind": "command", "label": label, "command": command, "icon": icon,
                            "enabled": state != "disabled" and command is not None})
 
-    def add_radiobutton(self, label: str, variable: tk.Variable, value: str,
-                        command: Callable[[], None] | None = None) -> None:
+    def add_radiobutton(self, label: str, checked: bool, command: Callable[[], None]) -> None:
         self.items.append({"kind": "radio", "label": label, "command": command, "enabled": True,
-                           "checked": variable.get() == value})
+                           "checked": checked})
 
     def add_separator(self) -> None:
         self.items.append({"kind": "separator"})
@@ -514,9 +485,14 @@ class PopupMenu:
         win.bind("<ButtonPress>", self._press_anywhere)
         if grab:
             try:
-                win.grab_set_global()
+                if self.mouse_down:
+                    win.grab_set()  # keeps clicks off our own button; the poll sees the rest
+                else:
+                    win.grab_set_global()
             except tk.TclError:
                 log.warning("menu could not grab the pointer; it closes after a choice or a minute")
+        if self.mouse_down:
+            self._poll_job = win.after(self.POLL_MS, self._poll_mouse, False)
         self._auto_close = win.after(self.AUTO_CLOSE_MS, self.close)
 
     def _add_row(self, body: tk.Frame, item: dict[str, Any], t: dict[str, str], s: float,
@@ -567,13 +543,24 @@ class PopupMenu:
             p.bind("<ButtonRelease-1>", lambda e, c=item["command"]: self._choose(c))
 
     def _press_anywhere(self, e: tk.Event) -> None:
-        win = self.win
-        if win is None:
-            return
-        inside = (win.winfo_rootx() <= e.x_root < win.winfo_rootx() + win.winfo_width()
-                  and win.winfo_rooty() <= e.y_root < win.winfo_rooty() + win.winfo_height())
-        if not inside:
+        if not self._inside(e.x_root, e.y_root):
             self.close()
+
+    def _inside(self, x: int, y: int) -> bool:
+        win = self.win
+        return (win is not None and win.winfo_rootx() <= x < win.winfo_rootx() + win.winfo_width()
+                and win.winfo_rooty() <= y < win.winfo_rooty() + win.winfo_height())
+
+    def _poll_mouse(self, armed: bool) -> None:
+        """Close on a press outside. ``armed`` once the click that opened the menu is released."""
+        win = self.win
+        if win is None or self.mouse_down is None:
+            return
+        down = self.mouse_down()
+        if armed and down and not self._inside(*win.winfo_pointerxy()):
+            self.close()
+            return
+        self._poll_job = win.after(self.POLL_MS, self._poll_mouse, armed or not down)
 
     def _choose(self, command: Callable[[], None] | None) -> None:
         self.close()
@@ -588,8 +575,9 @@ class PopupMenu:
         if win is None:
             return
         try:
-            if self._auto_close:
-                win.after_cancel(self._auto_close)
+            for job in (self._auto_close, self._poll_job):
+                if job:
+                    win.after_cancel(job)
             win.grab_release()
         finally:
             win.destroy()

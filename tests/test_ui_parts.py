@@ -32,25 +32,41 @@ def test_rounded_rect_radius_is_clamped():
     assert rounded_rect_rows(10, 6, 0) == [(0, 0, 10, 6)]
 
 
-class _Var:
-    def __init__(self, value):
-        self.value = value
+def test_controller_fills_the_menu():
+    from dictation_polish import config
+    from dictation_polish.controller import Controller
 
-    def get(self):
-        return self.value
-
-
-def test_popup_menu_collects_tk_menu_style_items():
+    app = type("App", (), {"quit": lambda self: None})()
+    cfg = config.from_dict({"backend": "deepseek", "openai": {"model": "my-model"}})
+    c = Controller(cfg, app, None, None, "")
     m = tk_ui.PopupMenu(root=None)
-    var = _Var("openai|gpt-6.2-sol")
-    m.add_command(label="Model", state="disabled")
-    m.add_radiobutton(label="gpt-6.2-sol", variable=var, value="openai|gpt-6.2-sol", command=lambda: None)
-    m.add_radiobutton(label="gpt-6.1-terra", variable=var, value="openai|gpt-6.1-terra", command=lambda: None)
-    m.add_separator()
-    m.add_command(label="Quit", command=lambda: None)
-    kinds = [(i["kind"], i.get("enabled"), i.get("checked")) for i in m.items]
-    assert kinds == [("command", False, None), ("radio", True, True), ("radio", True, False),
-                     ("separator", None, None), ("command", True, None)]
+    c.build_menu(m)
+    rows = [(i["label"], i["enabled"], i.get("checked")) for i in m.items if i["kind"] != "separator"]
+    assert rows[:3] == [("OpenAI", False, None), ("my-model", True, False), ("gpt-6.2-sol", True, False)]
+    at = rows.index(("DeepSeek", False, None))
+    assert rows[at + 1] == ("deepseek-flash", True, True)
+    assert rows[at + 2][0] == "Copy last original"  # no other DeepSeek model
+    assert rows[-1] == ("Quit", True, None)
+
+    m = tk_ui.PopupMenu(root=None)
+    cfg.backend = "dummy"
+    c.build_menu(m)
+    assert [i["label"] for i in m.items[:3]] == ["dummy (test)", "dummy", "OpenAI"]
+
+
+def test_choosing_a_deepseek_model_is_saved_to_an_old_config(tmp_path):
+    """A config.toml written before DeepSeek existed has no [deepseek] section."""
+    from dictation_polish import config
+    from dictation_polish.controller import Controller
+
+    path = tmp_path / "config.toml"
+    path.write_text('backend = "openai"\n\n[openai]\nmodel = "gpt-6.2-sol"\n', encoding="utf-8")
+    c = Controller(config.load(path), None, None, None, "")
+    c.select_backend("deepseek", "deepseek-v4-pro")
+    cfg = config.load(path)
+    assert (cfg.backend, cfg.backend_model()) == ("deepseek", "deepseek-v4-pro")
+    assert cfg.backend_section()["reasoning_effort"] == "none"
+    assert cfg.backend_model("openai") == "gpt-6.2-sol"
 
 
 class _FakeTk:
@@ -103,7 +119,10 @@ def test_short_error_labels():
     from dictation_polish.controller import BUTTON_TEXTS, ERROR_LABELS, short_error
 
     cases = {
-        "OpenAI: environment variable OPENAI_API_KEY is not set": "No API key",
+        "OpenAI: OPENAI_API_KEY is not set. Put OPENAI_API_KEY=... in /x/.env": "No API key",
+        "DeepSeek: HTTP 402 Insufficient Balance": "No quota",
+        "DeepSeek: HTTP 400 Model Not Exist": "Bad model",
+        "Accessibility permission is missing: ...": "No permission",
         "OpenAI: HTTP 401 Incorrect API key provided": "Bad API key",
         "OpenAI: HTTP 429 You exceeded your current quota": "No quota",
         "OpenAI: HTTP 429 Rate limit reached": "Rate limited",

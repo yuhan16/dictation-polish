@@ -92,6 +92,17 @@ class BasePlatform:
         """
         return None
 
+    # Set on systems where a menu can't grab clicks in other apps (Windows).
+    mouse_down: Callable[[], bool] | None = None
+
+    def make_hotkey(self, spec: str, callback: Callable[[], None]) -> Any:
+        """A global hotkey with ``start()`` and ``stop()``."""
+        return HotkeyListener(spec, callback)
+
+    def missing_permission(self) -> str | None:
+        """Why the OS would drop our keys, or None when all is well."""
+        return None
+
     def is_foreground(self, tk_window: Any) -> bool:
         """Is this Tk toplevel the foreground window? (self-test safety guard)"""
         raise NotImplementedError

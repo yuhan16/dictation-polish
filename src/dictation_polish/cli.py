@@ -7,9 +7,12 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import __version__, config as cfgmod, instance
+
+START_WAIT_S = 10.0
 
 
 def _out(msg: str = "") -> None:
@@ -41,9 +44,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
     else:
         kwargs["start_new_session"] = True
-    subprocess.Popen(argv, **kwargs)
-    _out("dictation-polish started in the background (stop with: dictation-polish stop)")
-    return 0
+    proc = subprocess.Popen(argv, **kwargs)
+    # Its output is hidden, so wait until it answers: a crash at startup must not look like success.
+    deadline = time.monotonic() + START_WAIT_S
+    while time.monotonic() < deadline:
+        if instance.is_running():
+            _out("dictation-polish started in the background (stop with: dictation-polish stop)")
+            return 0
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    else:
+        _out("dictation-polish is still starting; if no button appears, run: dictation-polish run --foreground -v")
+        return 0
+    _err("dictation-polish failed to start. See why with: dictation-polish run --foreground -v\n"
+         f"log folder: {cfgmod.config_dir() / 'logs'}")
+    return 1
 
 
 def cmd_simple(args: argparse.Namespace) -> int:
@@ -131,6 +147,9 @@ def cmd_config(args: argparse.Namespace) -> int:
     path = cfgmod.ensure_config_file()
     _out(f"config file:   {path}")
     _out(f"config folder: {cfgmod.config_dir()}")
+    for env in cfgmod.env_file_candidates():
+        names = ", ".join(cfgmod.parse_env_file(env.read_text("utf-8-sig"))) if env.is_file() else "not found"
+        _out(f"API key file:  {env} ({names or 'no keys in it'})")
     custom = cfgmod.config_dir() / "polish.md"
     if custom.is_file():
         _out(f"polish rules:  {custom} (custom)")

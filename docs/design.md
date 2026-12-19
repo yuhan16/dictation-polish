@@ -44,7 +44,7 @@
 
 ```
             ┌──────────────┐     ┌──────────────┐
- 热键  ───►│              │     │   backends   │  openai（正式）；codex-cli / claude-cli / dummy（仅测试）
+ 热键  ───►│              │     │   backends   │  openai / deepseek（正式）；codex-cli / claude-cli / dummy（仅测试）
  按钮  ───►│  controller  │────►│ polish(text, │
             │ （润色流程）  │     │  cancel)     │
             │              │     └──────────────┘
@@ -133,10 +133,11 @@ class Platform(Protocol):
 
 实现说明：上面是润色流程（`core/cycle.py`）需要的全部接口。另外两项不在接口里：`make_focus_free(window)` 是各平台类的方法，只由 UI 调用；自启动是各平台模块里的函数 `autostart(enable)`，只由 `dictation-polish autostart on|off` 调用。
 
-热键在三个平台上都用 `pynput` 监听。剪贴板文本在 Windows/Linux 上用 Tk 的剪贴板，在 macOS 上用 `NSPasteboard`。
+热键在 Windows 和 Linux 上用 `pynput` 监听，在 macOS 上用 Carbon 的 `RegisterEventHotKey`。剪贴板文本在 Windows/Linux 上用 Tk 的剪贴板，在 macOS 上用 `NSPasteboard`。
 
 实现说明：
-- **模拟按键**：Windows 和 macOS 用 `pynput`。Linux 直接用 python-xlib 的 XTest 扩展，按键盘自己的 keycode 发送。原因：pynput 的 X11 控制器发送按键时会改写键盘映射，GTK4 应用（如 gnome-text-editor）会丢弃这些事件；直接 XTest 在 Tk、GTK3、GTK4 中都能用（已在开发机上验证）。
+- **macOS 不用 pynput**（2026-12-19）：它的监听器在后台线程读取键盘布局（`TISGetInputSourceProperty`），在运行 AppKit 事件循环的进程里可能崩溃。`RegisterEventHotKey` 不需要「输入监控」权限，还会拦住按键（否则 Cmd+Option+J 会在 Chrome 里打开控制台）。按键用 Quartz 事件发送，按美式键盘的键位编号。
+- **模拟按键**：Windows 用 `pynput`，macOS 用 Quartz。Linux 直接用 python-xlib 的 XTest 扩展，按键盘自己的 keycode 发送。原因：pynput 的 X11 控制器发送按键时会改写键盘映射，GTK4 应用（如 gnome-text-editor）会丢弃这些事件；直接 XTest 在 Tk、GTK3、GTK4 中都能用（已在开发机上验证）。
 - **热键匹配**：不用 `pynput.GlobalHotKeys`。它按字符匹配，而按住修饰键时字符会变：Windows 上 Ctrl+J 报告为 `'\n'`，macOS 上 Option+J 报告为 `'∆'`。我们自己的 `HotkeyListener` 用虚拟键码识别字母和数字，并要求按下的修饰键集合与配置完全一致（多按 Shift 不会触发）。
 - **修饰键检测**：每个系统直接查询物理按键状态（Linux：`XQueryKeymap`；Windows：`GetAsyncKeyState`；macOS：`CGEventSourceFlagsState`）。
 
@@ -144,8 +145,8 @@ class Platform(Protocol):
 
 | | Windows | macOS | Linux X11（开发） |
 |---|---|---|---|
-| 热键 | `pynput` 监听 + 自己的匹配（以后可改用 `RegisterHotKey`，它还能阻止按键传到应用） | `pynput`（需要「输入监控」权限） | `pynput` |
-| 发送按键 | `pynput` | `pynput`（需要「辅助功能」权限） | python-xlib XTest |
+| 热键 | `pynput` 监听 + 自己的匹配（以后可改用 `RegisterHotKey`，它还能阻止按键传到应用） | Carbon `RegisterEventHotKey`（不需要权限） | `pynput` |
+| 发送按键 | `pynput` | Quartz `CGEventPost`（需要「辅助功能」权限；没有时按钮显示「No permission」） | python-xlib XTest |
 | 前台窗口 | `GetForegroundWindow`（ctypes） | `NSWorkspace.frontmostApplication` 的 pid | `_NET_ACTIVE_WINDOW`（python-xlib） |
 | 不抢焦点的按钮 | Tk `overrideredirect` + 置顶 + 通过 `SetWindowLongPtrW` 设置 `WS_EX_NOACTIVATE \| WS_EX_TOOLWINDOW` | AppKit 非激活 `NSPanel`，accessory 激活策略（无 Dock 图标） | Tk `overrideredirect` + 置顶，从不调用 `focus_set`；另外用 python-xlib 设置 `WM_HINTS.input = False` |
 | 自启动 | 实现说明：用 `HKCU\...\CurrentVersion\Run` 注册表项（效果等同启动文件夹快捷方式，但不需要 COM 来写 .lnk） | `~/Library/LaunchAgents` 中的 LaunchAgent plist | `~/.config/autostart` 中的 `.desktop` 文件 |
@@ -173,9 +174,9 @@ class Platform(Protocol):
 - 实现说明（外观）：绿色圆角矩形，悬停和按下时颜色加深。所有颜色集中在 `ui/tk_ui.py` 的 `THEME` 里；每种状态下白字与底色的对比度都至少 4.5:1（WCAG AA，正文字号），有测试检查。参考：Tailwind 的 green-700/800/900；常见设计系统的做法是悬停稍深、按下更深，并且不只靠颜色表达状态（所以每个状态也有文字）。
   - Tk 的窗口不能有透明像素，圆角是把窗口本身裁成圆角形状：Linux 用 X11 Shape 扩展（python-xlib，要裁 Tk 外层的包装窗口），Windows 用 `SetWindowRgn`，macOS 以后用 AppKit 的圆角面板。裁剪是 1 位的，圆角边缘没有抗锯齿，9 px 半径下基本看不出来。
   - uv 管理的 Python（Linux）里的 Tk 9 没有编译 Xft，只能用老式 X11 字体，画不出 ✓ ✕ …，会显示乱码。检测到这种情况时（`tk::pkgconfig get fontsystem` 为 `x11`），按钮文字去掉这些符号；图标本来就是画出来的，不受影响。系统 Python 的 Tk 8.6 有 Xft，字体更平滑（Noto Sans）。
-- 右键菜单（实现说明：Linux 上是自己画的圆角弹出菜单，每项前有图标，当前模型一行用浅绿色底和绿色勾标出，因为 Tk 在 X11 上的原生菜单是老式 Motif 风格；Windows 用系统原生菜单，本身就好看）：模型（单选列表）、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮（热键仍可用；用 `dictation-polish show` 恢复）、退出。实现说明：模型列表只有 OpenAI 模型（配置中的模型 + gpt-6.2-sol、gpt-6.3-astra、gpt-6.1-terra、gpt-5.6-luna），选择后改写 `config.toml` 中的 `[openai] model`；如果配置里设置了测试后端，它也显示在列表顶部。如果上次出错，菜单里还会显示一行「Last: <错误信息>」。
-- 菜单位置（`tk_ui.place_menu`）：贴着按钮弹出，方向取决于按钮在**所在显示器**上的位置，共四种：按钮在下半部分 → 菜单在按钮上方，上半部分 → 下方；按钮在右半部分 → 菜单右边与按钮右边对齐、向左展开，左半部分 → 左边对齐、向右展开。选定的一侧放不下就换到另一侧，最后保证整个菜单在这台显示器内（留 8 px 边距）。实现说明：多显示器时 X11 只有一个横跨所有显示器的大屏幕（开发机是 8000×5120，主显示器 5120×2880），Tk 只知道这个大屏幕，所以显示器范围要另外查：Linux 用 RandR 的显示器列表，Windows 用 `MonitorFromPoint` + `GetMonitorInfoW` 的工作区（不含任务栏）。Windows 上用的是系统原生菜单，系统自己会把菜单保持在屏幕内。
-- 自绘菜单和原生菜单一样，打开时占用全局指针抓取（global grab），点击菜单外任何地方都会关闭它；它从不获取键盘焦点（文本框必须保持焦点），所以 Esc 不能关闭它。万一出问题，一分钟后自动关闭，不会一直占着抓取。
+- 右键菜单（实现说明：Windows 和 Linux 上是自己画的圆角弹出菜单，每项前有图标，当前模型一行用浅绿色底和绿色勾标出，因为 Tk 的原生菜单在 X11 上是老式 Motif 风格，在 Windows 上是经典 Win32 风格，都很旧；macOS 用系统原生的 `NSMenu`）：模型（单选列表）、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮（热键仍可用；用 `dictation-polish show` 恢复）、退出。实现说明：模型按服务商分组：OpenAI（gpt-6.2-sol、gpt-6.3-astra）和 DeepSeek（deepseek-flash），各自加上配置中的模型；选择后改写 `config.toml` 中的 `backend` 和对应部分的 `model`；如果配置里设置了测试后端，它也显示在列表顶部。如果上次出错，菜单里还会显示一行「Last: <错误信息>」。
+- 菜单位置（`tk_ui.place_menu`）：贴着按钮弹出，方向取决于按钮在**所在显示器**上的位置，共四种：按钮在下半部分 → 菜单在按钮上方，上半部分 → 下方；按钮在右半部分 → 菜单右边与按钮右边对齐、向左展开，左半部分 → 左边对齐、向右展开。选定的一侧放不下就换到另一侧，最后保证整个菜单在这台显示器内（留 8 px 边距）。实现说明：多显示器时 X11 只有一个横跨所有显示器的大屏幕（开发机是 8000×5120，主显示器 5120×2880），Tk 只知道这个大屏幕，所以显示器范围要另外查：Linux 用 RandR 的显示器列表，Windows 用 `MonitorFromPoint` + `GetMonitorInfoW` 的工作区（不含任务栏）。macOS 的原生菜单由系统保持在屏幕内。
+- 自绘菜单和原生菜单一样，点击菜单外任何地方都会关闭它。Linux 上靠全局指针抓取（global grab）；Windows 上 Tk 的抓取收不到其他应用里的点击，所以改为每 30 ms 查询一次鼠标键的物理状态。它从不获取键盘焦点（文本框必须保持焦点），所以 Esc 不能关闭它。万一出问题，一分钟后自动关闭，不会一直占着抓取。
 - 没有托盘图标。托盘是最不可移植的部分（GNOME 需要 AppIndicator 扩展，`pystray` 需要额外的系统库），而按钮已经承担了状态和菜单。
 
 **结果窗口**
@@ -199,12 +200,13 @@ class Backend(Protocol):
 | 后端 | 方式 | 优点 | 缺点 |
 |---|---|---|---|
 | `openai`（默认） | 一次 OpenAI Chat Completions 请求，默认 `gpt-6.2-sol`，`reasoning_effort = "low"` | 快（实测中位数约 2 秒）；API 稳定 | 需要 API key，按用量计费（几百个 token 的费用很小） |
+| `deepseek` | 与 `openai` 相同的请求，默认 `deepseek-flash`，`reasoning_effort = "none"` | 便宜；同一套代码 | 需要 API key；速度和质量还没有实测 |
 | `codex-cli`（仅测试） | `codex exec`，使用 ChatGPT 登录：只读沙箱、临时工作目录、低推理强度、草稿通过 stdin 传入、移除 API key 环境变量 | 不额外花钱 | 每次调用都要启动 agent：慢 |
 | `claude-cli`（仅测试） | `claude -p`，使用 Claude 登录，小模型，禁用工具，提示通过 stdin 传入，移除 API key 环境变量 | 不额外花钱 | 同样有启动开销 |
 | `dummy`（仅测试） | 不调用模型，只删掉几个口头禅，延迟约 1 秒 | 离线试用 UI 和流程 | 不是真的润色 |
 
 实现说明：
-- **正式使用只有 `openai`。** 我没有 Anthropic API key，所以最初设计的 `anthropic` 后端（以及 `anthropic` SDK 依赖）已删除。`codex-cli` 和 `claude-cli` 暂时保留，只用于测试对比（`polish --backend`、`bench`），不出现在按钮菜单里；以后确认不需要就删掉。`dummy` 用于离线测试界面。
+- **正式使用的是 `openai` 和 `deepseek`**（后者 2026-12-19 加入）。 我没有 Anthropic API key，所以最初设计的 `anthropic` 后端（以及 `anthropic` SDK 依赖）已删除。`codex-cli` 和 `claude-cli` 暂时保留，只用于测试对比（`polish --backend`、`bench`），不出现在按钮菜单里；以后确认不需要就删掉。`dummy` 用于离线测试界面。
 - 不发送 temperature，输出风格完全由 `polish.md` 控制。
 - **openai** 用标准库 `urllib` 调用 Chat Completions（`/v1/chat/completions`，`max_completion_tokens`，不设 temperature）。`base_url` 可配置。`reasoning_effort` 非空时才发送（gpt-5 及以后的推理模型需要它来保持速度；gpt-4.1 等旧模型不接受）。
   - 默认模型的选择（2026-12-12，`samples/` 中 7 条样本，均为 low）：
@@ -216,12 +218,13 @@ class Backend(Protocol):
     - 更早的 4 条样本测试：gpt-5.4-mini 把 `src slash api slash upload dot py` 弄错或丢掉一段路径；gpt-5.4-nano 丢掉「不确定」的语气；gpt-4.1-mini 把 naming 翻译成「命名」。
   - **推理强度**：gpt-6.2-sol 最低只支持 `low`（`none`、`minimal` 返回 400）。`medium` 慢约 0.3 秒，而且改写更多（调换句子顺序、删掉「帮我看一下登录页面」、加上原文没有的「现在」「Next」）。润色是轻任务，多推理只会让模型更想「改进」原话，所以用 `low`。
   - 已知的小问题：模型有时会给路径和标识符加反引号（Markdown 行内代码；gpt-6.1-terra 不加）。gpt-5.6-luna 偶尔会丢掉「not sure about that one」这类补充语气，gpt-6.2-sol 在测试中没有出现。
+- **deepseek** 是 `OpenAIBackend` 的子类，只有地址、key 名称和长度参数不同（`max_tokens`，不是 `max_completion_tokens`）。它默认开启思考且强度为 high，所以默认发送 `reasoning_effort = "none"` 关闭思考。两个后端都把 `stop` 以外的 `finish_reason` 当作错误，因为结果可能不完整。
 - **codex-cli** 参数：`codex exec --skip-git-repo-check --ephemeral --sandbox read-only --color never -C <临时目录> -c model_reasoning_effort="low" -o <输出文件> -`。结果从 `-o` 文件读取，避免解析 agent 日志。
 - **claude-cli** 参数：`claude -p --model haiku --tools "" --system-prompt <polish.md> --no-session-persistence --strict-mcp-config --disable-slash-commands --output-format text`，在临时目录中运行。不能用 `--bare`：它只接受 API key，不读取订阅登录。还会移除 `CLAUDECODE` 环境变量，以免在 Claude Code 会话里运行时子进程行为异常。
 
 Key 从 `OPENAI_API_KEY` 读取，或从配置中指定名称的环境变量读取。Key 永远不写入配置文件或日志。
 
-实现说明：程序通常在登录时自启动，拿不到 shell 里 export 的变量，所以启动时还会读取配置文件夹中的 `.env`（`KEY=value` 格式，权限应为 600）。已经存在的环境变量优先，不会被 `.env` 覆盖。
+实现说明：程序通常在登录时自启动，拿不到 shell 里 export 的变量，所以启动时还会读取配置文件夹中的 `.env`（macOS 上还会读取 `~/.config/dictation-polish/.env`；`KEY=value` 格式，权限应为 600）。已经存在的环境变量优先，不会被 `.env` 覆盖。
 
 订阅登录只通过各自的 CLI 使用。绝不提取 CLI 的 token 去直接调用 API。
 
@@ -271,7 +274,7 @@ Key 从 `OPENAI_API_KEY` 读取，或从配置中指定名称的环境变量读�
 配置文件夹中的 `config.toml`：`%APPDATA%\dictation-polish\`（Windows）、`~/Library/Application Support/dictation-polish/`（macOS）、`~/.config/dictation-polish/`（Linux）。首次运行时用默认值创建。环境变量 `DICTATION_POLISH_HOME` 可以覆盖配置文件夹（测试和便携使用）。
 
 ```toml
-backend = "openai"               # openai；仅供测试：codex-cli | claude-cli | dummy
+backend = "openai"               # openai | deepseek；仅供测试：codex-cli | claude-cli | dummy
 hotkey = "<ctrl>+<alt>+j"        # macOS 默认 "<cmd>+<alt>+j"
 max_chars = 8000
 timeout_s = 30
@@ -281,6 +284,12 @@ model = "gpt-6.2-sol"
 reasoning_effort = "low"         # low 对润色足够且最快；空 = 不发送（旧模型如 gpt-4.1）
 api_key_env = "OPENAI_API_KEY"   # 也可以写在配置文件夹的 .env 里
 base_url = "https://api.openai.com/v1"
+
+[deepseek]
+model = "deepseek-flash"         # 或 deepseek-v4-pro
+reasoning_effort = "none"        # none = 关闭思考，最快；可选 low | high | max
+api_key_env = "DEEPSEEK_API_KEY"
+base_url = "https://api.deepseek.com"
 
 # 以下两个后端仅供测试对比（dictation-polish polish --backend / bench）
 
@@ -327,7 +336,7 @@ dictation-polish config         # 打印配置路径和生效的设置
 
 单实例：配置文件夹中的锁文件，加上本地 socket（Windows 上是命名管道）。`stop`、`show`、`hide`、`trigger` 通过它发送命令。实现说明：用 `multiprocessing.connection`，认证密钥每次启动随机生成，保存在只有本用户可读的 `instance.key` 中。
 
-实现说明：有两个入口。`dictation-polish` 是控制台程序，所有命令都能打印输出；`dictation-polishw` 是同一个入口的 GUI 版本（Windows 上不弹控制台窗口），自启动使用它。`run` 默认启动一个脱离终端的后台进程后立即返回。
+实现说明：有两个入口。`dictation-polish` 是控制台程序，所有命令都能打印输出；`dictation-polishw` 是同一个入口的 GUI 版本（Windows 上不弹控制台窗口），自启动使用它。`run` 默认启动一个脱离终端的后台进程，等它能响应后返回；如果它启动失败，`run` 会报错并给出日志位置。
 
 ## 12. 诊断
 
@@ -338,7 +347,7 @@ dictation-polish config         # 打印配置路径和生效的设置
 - 配置文件可读；后端已配置；配置文件夹中有没有 `.env`；API key 环境变量存在（从不打印值）；测试后端的命令（`codex` / `claude`）能找到
 - 一次测试润色调用及其耗时（`--no-call` 跳过）
 - 热键可以注册
-- macOS：辅助功能和输入监控权限已授予（附带在系统设置中授权的路径）
+- macOS：辅助功能权限已授予（附带在系统设置中授权的路径）。剪贴板、端到端和按钮自检在 macOS 上还没有，用手动清单代替
 - 剪贴板读写往返
 - 端到端：在自己的测试文本框里放入示例草稿，用真实的按键和剪贴板跑完整流程（整框模式和选区模式各一次），检查结果已粘贴
 - 不抢焦点的按钮（`--interactive`）：在测试文本框旁边放一个按钮，请我点击，检查文本框仍保持焦点并收到了结果
@@ -390,7 +399,7 @@ dictation-polish/
     prompt/sanitize.py
     backends/{__init__,base,openai,cli,dummy}.py
     platform/{__init__,base,windows,macos,linux_x11}.py
-    ui/{__init__,tk_ui,macos_ui}.py
+    ui/{__init__,theme,icons,tk_ui,macos_ui}.py
   tests/
     fakes.py
     test_cycle.py
@@ -411,6 +420,7 @@ dependencies = [
   "python-xlib; sys_platform == 'linux'",
   "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
   "pyobjc-framework-Quartz; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices; sys_platform == 'darwin'",
 ]
 
 [dependency-groups]
@@ -433,9 +443,9 @@ dictation-polishw = "dictation_polish.cli:main"
 | M1 | `polish.md`、构造提示词、输出检查、后端、`polish`（stdin→stdout）、`bench` | Linux。已经可以通过管道使用 | 完成。2026-12-12 实测：`claude-cli`（haiku）中位数 3.2 秒，`codex-cli`（gpt-5.6-luna）8.4 秒，输出质量都合格；`openai`（gpt-6.2-sol，low）约 2 秒，选为默认（对比见 8.2）。`anthropic` 后端已删除（没有 Anthropic API） |
 | M2 | `core/cycle.py` + 假对象 + 完整场景测试 | Linux | 完成 |
 | M3 | Linux X11 平台 + Tk 按钮 + 热键 + 结果窗口：在 gedit 中端到端可用 | Linux（开发替身） | 完成：在自己的测试窗口和 gnome-text-editor（GTK4）中验证 |
-| M4 | Windows 平台、不抢焦点的 Tk 按钮、自启动、`doctor`、日志 | **Windows，由我测试** | 代码已写，未在 Windows 上运行 |
-| M5 | macOS 平台 + AppKit UI、`doctor` 中的权限检查、LaunchAgent | **macOS，由我测试** | 平台层和原型脚本已写；AppKit UI 未开始 |
-| M6 | 术语表、菜单、README、手动检查清单；精简 my-skills 中的 `voice-to-prompt` | 全部 | 术语表、菜单（只列 GPT 模型）、README、清单已完成；`voice-to-prompt` 未改 |
+| M4 | Windows 平台、不抢焦点的 Tk 按钮、自启动、`doctor`、日志 | **Windows，由我测试** | 2026-12-19 在 Windows 上可用；右键菜单改为自绘，待确认 |
+| M5 | macOS 平台 + AppKit UI、`doctor` 中的权限检查、LaunchAgent | **macOS，由我测试** | 已写（2026-12-19），未在 Mac 上运行 |
+| M6 | 术语表、菜单、README、手动检查清单；精简 my-skills 中的 `voice-to-prompt` | 全部 | 术语表、菜单（OpenAI 和 DeepSeek 模型）、README、清单已完成；`voice-to-prompt` 未改 |
 
 尽早做不抢焦点按钮的原型（M3 期间，并为 Windows 和 macOS 各写一个我能在 M4/M5 之前运行的小脚本），因为按钮流程依赖它。
 

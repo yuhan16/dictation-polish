@@ -14,8 +14,8 @@
 | 平台 | 状态 |
 |---|---|
 | Linux X11 | 可用（开发平台）。不支持 Wayland。 |
-| Windows | 代码已写，尚未在 Windows 上测试（M4）。先运行 `scripts/proto_focus_free_windows.py`。 |
-| macOS | 只有 `polish` / `bench` 命令可用；AppKit 界面尚未实现（M5）。先运行 `scripts/proto_focus_free_macos.py`。 |
+| Windows | 可用。右键菜单已改为与 Linux 相同的自绘菜单，新菜单待在 Windows 上确认。 |
+| macOS | 界面已写（悬浮按钮、菜单、热键、结果窗口），尚未在 Mac 上测试。需要授予「辅助功能」权限，见「常见问题」。 |
 
 ## 安装
 
@@ -46,23 +46,47 @@ uv 为它单独建一个环境，放在 uv 的工具目录里（`uv tool dir` �
 
 ## 选择模型后端
 
-「后端」就是把草稿发给哪个模型来润色。正式使用的是 `openai`（直接调用 OpenAI API）；右键按钮可以在几个 GPT 模型之间切换。其余后端只用于测试，在配置文件里设置 `backend` 或用 `--backend` 临时指定：
+「后端」就是把草稿发给哪个模型来润色。正式使用的是 `openai` 和 `deepseek`（直接调用各自的 API）；右键按钮可以在它们的模型之间切换。其余后端只用于测试，在配置文件里设置 `backend` 或用 `--backend` 临时指定：
 
 | 后端 | 需要什么 | 速度 |
 |---|---|---|
 | `openai`（默认，`gpt-6.2-sol`，推理强度 low） | `OPENAI_API_KEY`；按用量计费 | 约 2 秒 |
+| `deepseek`（`deepseek-flash`，关闭思考） | `DEEPSEEK_API_KEY`；按用量计费 | 尚未实测 |
 | `claude-cli`（仅测试） | 已登录的 `claude` 命令（使用 Claude 订阅） | 约 3 秒 |
 | `codex-cli`（仅测试） | 已登录的 `codex` 命令（使用 ChatGPT 订阅） | 约 8 秒（每次启动 agent） |
 | `dummy`（仅测试） | 无；只删几个口头禅，用来离线试用界面 | — |
 
-**API key**：程序在登录时自启动，拿不到终端里 export 的变量，所以把 key 写进配置文件夹的 `.env`（Linux 是 `~/.config/dictation-polish/.env`）：
+**API key**：程序在登录时自启动，拿不到终端里 export 的变量，所以把 key 写进**配置文件夹**的 `.env`。配置文件夹的位置每个系统不同，项目文件夹里的 `.env` 不会被读取：
 
 ```bash
-echo 'OPENAI_API_KEY=sk-...' > ~/.config/dictation-polish/.env
+# macOS（路径里有空格，引号不能省）
+mkdir -p ~/Library/Application\ Support/dictation-polish
+nano "$HOME/Library/Application Support/dictation-polish/.env"
+chmod 600 "$HOME/Library/Application Support/dictation-polish/.env"
+```
+
+```bash
+# Linux
+mkdir -p ~/.config/dictation-polish
+nano ~/.config/dictation-polish/.env
 chmod 600 ~/.config/dictation-polish/.env
 ```
 
-已经存在的环境变量优先。
+```powershell
+# Windows PowerShell
+notepad "$env:APPDATA\dictation-polish\.env"
+```
+
+文件内容每行一个 key，只写用得到的：
+
+```text
+OPENAI_API_KEY=sk-...
+DEEPSEEK_API_KEY=sk-...
+```
+
+- 已经存在的环境变量优先。修改后重启程序。
+- macOS 上也会读取 `~/.config/dictation-polish/.env`。
+- `dictation-polish config` 会列出程序查找的 `.env` 路径，以及在里面找到了哪些 key（只显示名称）。
 
 先试一下后端是否可用（不涉及任何界面）：
 
@@ -83,7 +107,7 @@ dictation-polish autostart on # 登录时自动启动
 4. 再点一次按钮或再按一次热键可以取消（不要用 Esc，它会传到应用里）。
 5. 完成后按钮短暂显示「Done」。需要时按 Ctrl/Cmd+Z 撤销。
 
-右键按钮：切换 GPT 模型、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮、退出。
+右键按钮：切换 OpenAI / DeepSeek 模型、复制上次原文、复制上次结果、打开日志文件夹、隐藏按钮、退出。
 
 其他命令：
 
@@ -124,7 +148,7 @@ pie test -> pytest
 
 ## 自定义模型和润色规则
 
-> **目前只支持 OpenAI API。** `[openai]` 是唯一正式支持的后端；`codex-cli`、`claude-cli` 和 `dummy` 只用于测试对比。以后可能支持其他服务商。
+> **支持 OpenAI 和 DeepSeek 的 API。** `codex-cli`、`claude-cli` 和 `dummy` 只用于测试对比。
 
 ### 模型和推理强度
 
@@ -137,8 +161,18 @@ reasoning_effort = "low"         # low | medium | high | xhigh；空字符串 = 
 api_key_env = "OPENAI_API_KEY"   # 从哪个环境变量（或 .env 里的哪一行）读 key
 ```
 
-- **`model`**：右键菜单里已经列出 gpt-6.2-sol（默认）、gpt-6.3-astra、gpt-6.1-terra 和 gpt-5.6-luna，点一下就切换，并自动写回配置文件。在配置里填一个不在列表里的模型，它会出现在菜单最上面。
+- **`model`**：右键菜单里已经列出 gpt-6.2-sol（默认）、gpt-6.3-astra 和 deepseek-flash，点一下就切换，并自动写回配置文件。在配置里填一个不在列表里的模型，它会出现在菜单最上面。
 - **`reasoning_effort`**：推理强度，可选值取决于模型（gpt-6.2-sol 最低只支持 `low`）。润色是轻任务，推荐 `low`：调高会更慢，而且模型会改动更多原话。旧的非推理模型（如 gpt-4.1）不接受这个参数，留空即可。
+- **DeepSeek**：在右键菜单里选一个 DeepSeek 模型，或在配置里设置 `backend = "deepseek"`。设置在 `[deepseek]` 部分，键名与 `[openai]` 相同：
+
+  ```toml
+  [deepseek]
+  model = "deepseek-flash"         # 或 deepseek-v4-pro
+  reasoning_effort = "none"        # none = 关闭思考，最快；可选 low | high | max
+  api_key_env = "DEEPSEEK_API_KEY"
+  ```
+
+  不要把 `reasoning_effort` 留空：DeepSeek 默认开启思考，而且强度是 high，会慢很多。旧的配置文件里没有这一部分也没关系，会使用上面的默认值。
 - 换模型前先在终端里试一下，不影响正在运行的程序：
 
   ```bash
@@ -181,7 +215,8 @@ Copy-Item src\dictation_polish\prompt\polish.md $env:APPDATA\dictation-polish\po
 - **按了没反应 / 显示「nothing to polish」**：应用复制得慢，调大 `[timing] copy_wait` 和 `select_all_copy_wait`。
 - **总是弹出结果窗口（「text changed」）**：润色期间不要点击文本框；如果是应用粘贴慢，调大 `[timing] paste_restore_delay`。
 - **codex-cli 报错「model is not supported」**：`~/.codex/config.toml` 里的默认模型你的 ChatGPT 登录不能用。在本工具的配置里设置 `[codex_cli] model`，可用的模型用 `codex debug models` 查看。
-- **openai 报错「OPENAI_API_KEY is not set」**：检查配置文件夹里的 `.env`。
+- **报错「OPENAI_API_KEY is not set」或「DEEPSEEK_API_KEY is not set」**：错误信息里写了应该放 key 的文件路径。用 `dictation-polish config` 查看程序找到了哪些 key。常见原因：`.env` 放在了项目文件夹里，或编辑器把它存成了 `.env.txt`。
+- **`run` 之后没有按钮**：运行 `dictation-polish run --foreground -v` 看错误信息。
 - **Linux 上热键无效**：检查是否是 Wayland 会话（`echo $XDG_SESSION_TYPE`）；需要在登录界面选择「Ubuntu on Xorg」。
-- **macOS**：需要在「系统设置 → 隐私与安全性」中给终端或 Python 授予「辅助功能」和「输入监控」权限。
+- **macOS 按钮显示「No permission」**：在「系统设置 → 隐私与安全性 → 辅助功能」中打开你用来启动程序的终端（Terminal、iTerm、VS Code 等），然后重启程序。通过自启动运行时，需要授权的是 Python 而不是终端。热键不需要额外权限。
 - 日志在配置文件夹的 `logs/` 下，或右键按钮 → Open log folder。

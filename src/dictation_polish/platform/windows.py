@@ -16,6 +16,7 @@ WS_EX_TOPMOST = 0x00000008
 WS_EX_APPWINDOW = 0x00040000
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x1, 0x2, 0x4, 0x10, 0x20
 
+VK_LBUTTON, VK_RBUTTON, VK_MBUTTON = 0x01, 0x02, 0x04
 VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN = 0x10, 0x11, 0x12, 0x5B, 0x5C
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -68,6 +69,12 @@ class WindowsPlatform(BasePlatform):
     def modifiers_down(self) -> bool:
         return any(self._u.GetAsyncKeyState(vk) & 0x8000
                    for vk in (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN))
+
+    def mouse_down(self) -> bool:  # type: ignore[override]
+        # 0x8000: down now; 0x0001: pressed since the last call, so a quick click isn't missed.
+        # A list, not a generator: every button must be read to reset its 0x0001 bit.
+        return any([self._u.GetAsyncKeyState(vk) & 0x8001
+                    for vk in (VK_LBUTTON, VK_RBUTTON, VK_MBUTTON)])
 
     def is_foreground(self, tk_window: Any) -> bool:
         hwnd = self._u.GetParent(tk_window.winfo_id()) or tk_window.winfo_id()

@@ -16,17 +16,24 @@ def run_foreground(verbose: bool = False) -> int:
     cfg = cfgmod.load()
     logsetup.setup(cfg.log_level, to_stderr=verbose)
     log.info("starting (backend=%s, hotkey=%s, config=%s)", cfg.backend, cfg.hotkey, cfg.path)
+    try:
+        return _run(cfg)
+    except Exception:
+        log.exception("crashed")  # started in the background, stderr goes nowhere
+        raise
 
-    if sys.platform == "darwin":
-        from .ui import macos_ui
 
-        return macos_ui.run(cfg)
-
+def _run(cfg: cfgmod.Config) -> int:
     from .controller import BUTTON_TEXTS, Controller
-    from .ui.tk_ui import FloatingButton, ResultWindow, TkApp, TkClipboard
 
-    app = TkApp()
-    platform = create_platform(TkClipboard(app), cfg.timing.key_delay)
+    # Both UI modules offer the same four classes.
+    if sys.platform == "darwin":
+        from .ui.macos_ui import FloatingButton, MacApp as App, MacClipboard as Clipboard, ResultWindow
+    else:
+        from .ui.tk_ui import FloatingButton, ResultWindow, TkApp as App, TkClipboard as Clipboard
+
+    app = App()
+    platform = create_platform(Clipboard(app), cfg.timing.key_delay)
 
     controller = Controller(
         cfg, app, platform,
@@ -40,13 +47,12 @@ def run_foreground(verbose: bool = False) -> int:
         server.start()
     except instance.AlreadyRunning:
         print("dictation-polish is already running", file=sys.stderr)
-        app.root.destroy()
+        app.destroy()
         return 1
 
     try:
         positions = cfg.ui.get("button_position") or {}
-        screen = f"{app.root.winfo_screenwidth()}x{app.root.winfo_screenheight()}"
-        pos = positions.get(screen)
+        pos = positions.get(app.screen_key())
         controller.button = FloatingButton(
             app,
             on_click=lambda: controller.trigger("button"),
@@ -57,10 +63,14 @@ def run_foreground(verbose: bool = False) -> int:
             round_corners=platform.round_corners,
             fit_texts=BUTTON_TEXTS,
             monitor_area=platform.monitor_area,
+            mouse_down=platform.mouse_down,
         )
         if not cfg.ui.get("show_button", True):
             controller.button.hide()
         controller.start_hotkey()
+        problem = platform.missing_permission()
+        if problem:
+            log.warning("%s", problem)
 
         # Ctrl+C in a terminal (foreground runs) quits cleanly.
         signal.signal(signal.SIGINT, lambda *a: app.quit())

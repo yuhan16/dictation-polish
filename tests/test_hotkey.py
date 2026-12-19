@@ -47,3 +47,12 @@ def test_listener_matches_exact_modifiers():
     assert hits == [1]
     release(Key.ctrl_l)
     assert hk.held == set()
+
+
+def test_carbon_hotkey_codes():
+    from dictation_polish.platform.macos import carbon_hotkey
+
+    assert carbon_hotkey("<cmd>+<alt>+j") == (38, 0x0100 | 0x0800)
+    assert carbon_hotkey("<ctrl>+<shift>+f9") == (101, 0x1000 | 0x0200)
+    with pytest.raises(ValueError):
+        carbon_hotkey("<cmd>+home")

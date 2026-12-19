@@ -42,9 +42,9 @@ def default_hotkey() -> str:
 # Written to config.toml on first run. Keep it in sync with DEFAULTS below.
 DEFAULT_CONFIG_TOML = """\
 # dictation-polish 配置文件。修改后重启：dictation-polish stop && dictation-polish run
-# API key 放在环境变量里，或同一文件夹的 .env 文件里（例如 OPENAI_API_KEY=sk-...）。
+# API key 放在环境变量里，或同一文件夹的 .env 文件里（OPENAI_API_KEY=sk-... 或 DEEPSEEK_API_KEY=sk-...）。
 
-backend = "openai"               # openai；仅供测试：codex-cli | claude-cli | dummy
+backend = "openai"               # openai | deepseek；仅供测试：codex-cli | claude-cli | dummy
 hotkey = "{hotkey}"
 max_chars = 8000
 timeout_s = 30
@@ -54,6 +54,12 @@ model = "gpt-6.2-sol"
 reasoning_effort = "low"         # low 对润色足够且最快；空 = 不发送（旧模型如 gpt-4.1）
 api_key_env = "OPENAI_API_KEY"   # 也可以写在配置文件夹的 .env 里
 base_url = "https://api.openai.com/v1"
+
+[deepseek]
+model = "deepseek-flash"         # 或 deepseek-v4-pro
+reasoning_effort = "none"        # none = 关闭思考，最快；可选 low | high | max
+api_key_env = "DEEPSEEK_API_KEY"
+base_url = "https://api.deepseek.com"
 
 # 以下两个后端仅供测试对比（dictation-polish polish --backend / bench）
 
@@ -93,6 +99,12 @@ DEFAULTS: dict[str, Any] = {
         "api_key_env": "OPENAI_API_KEY",
         "base_url": "https://api.openai.com/v1",
     },
+    "deepseek": {
+        "model": "deepseek-flash",
+        "reasoning_effort": "none",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "base_url": "https://api.deepseek.com",
+    },
     "codex_cli": {"command": "codex", "model": "", "reasoning_effort": "low"},
     "claude_cli": {"command": "claude", "model": "haiku"},
     "dummy": {"delay_s": 1.0},
@@ -109,6 +121,7 @@ DEFAULTS: dict[str, Any] = {
 
 BACKEND_SECTIONS = {
     "openai": "openai",
+    "deepseek": "deepseek",
     "codex-cli": "codex_cli",
     "claude-cli": "claude_cli",
     "dummy": "dummy",
@@ -218,6 +231,15 @@ def env_file_path() -> Path:
     return config_dir() / ".env"
 
 
+def env_file_candidates() -> list[Path]:
+    """Where keys may live, first match per key wins. On a Mac ``~/.config`` counts too:
+    it is where command-line tools usually look, so people put the file there."""
+    paths = [env_file_path()]
+    if sys.platform == "darwin" and not os.environ.get("DICTATION_POLISH_HOME"):
+        paths.append(Path.home() / ".config" / APP_NAME / ".env")
+    return paths
+
+
 def parse_env_file(text: str) -> dict[str, str]:
     """``KEY=value`` lines; ``#`` comments, ``export`` prefixes and quotes allowed."""
     out: dict[str, str] = {}
@@ -238,19 +260,20 @@ def parse_env_file(text: str) -> dict[str, str]:
 
 
 def load_env_file(path: Path | None = None) -> list[str]:
-    """Put keys from the config folder's .env into os.environ, unless already set.
+    """Put keys from the .env file(s) into os.environ, unless already set.
 
     The app usually starts at login, where shell exports don't apply, so API
     keys can live here instead. Returns the names loaded (never the values).
     """
-    path = path or env_file_path()
-    if not path.is_file():
-        return []
     loaded = []
-    for key, value in parse_env_file(path.read_text(encoding="utf-8")).items():
-        if value and not os.environ.get(key):
-            os.environ[key] = value
-            loaded.append(key)
+    for p in [path] if path else env_file_candidates():
+        if not p.is_file():
+            continue
+        # utf-8-sig: Windows editors may put a BOM before the first key.
+        for key, value in parse_env_file(p.read_text(encoding="utf-8-sig")).items():
+            if value and not os.environ.get(key):
+                os.environ[key] = value
+                loaded.append(key)
     return loaded
 
 

@@ -59,6 +59,7 @@ def run_cancellable(fn: Callable[[], T], cancel: threading.Event, timeout: float
 # never a pay-per-use API key that happens to be set.
 API_KEY_ENV_VARS = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+    "DEEPSEEK_API_KEY",
 )
 
 

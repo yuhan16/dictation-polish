@@ -22,7 +22,7 @@ def test_default_file_matches_defaults(isolated_config_dir):
     data = tomllib.loads(path.read_text("utf-8"))
     for key in ("backend", "max_chars", "timeout_s"):
         assert data[key] == config.DEFAULTS[key]
-    for section in ("openai", "codex_cli", "claude_cli", "timing"):
+    for section in ("openai", "deepseek", "codex_cli", "claude_cli", "timing"):
         assert data[section] == config.DEFAULTS[section]
 
 
@@ -55,7 +55,7 @@ def test_set_value_keeps_comments_and_other_lines():
     text = config.DEFAULT_CONFIG_TOML.format(hotkey="<ctrl>+<alt>+j")
     out = config.set_toml_value(text, None, "backend", "codex-cli")
     assert 'backend = "codex-cli"' in out
-    assert "# openai；仅供测试" in out  # trailing comment kept
+    assert "# openai | deepseek；仅供测试" in out  # trailing comment kept
     out = config.set_toml_value(out, "openai", "model", "gpt-6.1-terra")
     data = tomllib.loads(out)
     assert data["backend"] == "codex-cli"
@@ -124,3 +124,23 @@ def test_load_env_file_does_not_override(isolated_config_dir, monkeypatch):
 
 def test_load_env_file_missing_is_fine(isolated_config_dir):
     assert config.load_env_file() == []
+
+
+def test_env_file_with_bom(tmp_path, monkeypatch):
+    monkeypatch.setenv("DP_TEST_BOM", "")
+    p = tmp_path / ".env"
+    p.write_text("DP_TEST_BOM=x\n", encoding="utf-8-sig")
+    assert config.load_env_file(p) == ["DP_TEST_BOM"]
+
+
+def test_mac_also_reads_dot_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.sys, "platform", "darwin")
+    monkeypatch.setattr(config.Path, "home", lambda: tmp_path)
+    assert len(config.env_file_candidates()) == 1  # DICTATION_POLISH_HOME is set: only that folder
+    monkeypatch.delenv("DICTATION_POLISH_HOME")
+    monkeypatch.setenv("DP_TEST_MAC", "")
+    main, fallback = config.env_file_candidates()
+    assert main == tmp_path / "Library" / "Application Support" / "dictation-polish" / ".env"
+    fallback.parent.mkdir(parents=True)
+    fallback.write_text("DP_TEST_MAC=from-dot-config\n", encoding="utf-8")
+    assert config.load_env_file() == ["DP_TEST_MAC"]

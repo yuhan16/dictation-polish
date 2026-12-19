@@ -59,11 +59,12 @@ def _check_config(r: Report) -> cfgmod.Config | None:
     r.add(OK, "config", str(cfg.path))
     name = cfg.backend
     section = cfg.backend_section()
-    if name == "openai":
-        env = section.get("api_key_env", "OPENAI_API_KEY")
-        r.add(OK, ".env file", str(cfgmod.env_file_path()) if cfgmod.env_file_path().exists() else "none (optional)")
-        r.add(OK if section.get("model") else FAIL, "openai model", section.get("model") or "(empty)",
-              "set [openai] model in config.toml")
+    if name in ("openai", "deepseek"):
+        env = section.get("api_key_env") or f"{name.upper()}_API_KEY"
+        found = [str(p) for p in cfgmod.env_file_candidates() if p.is_file()]
+        r.add(OK, ".env file", ", ".join(found) or f"none at {cfgmod.env_file_path()}")
+        r.add(OK if section.get("model") else FAIL, f"{name} model", section.get("model") or "(empty)",
+              f"set [{name}] model in config.toml")
         r.add(OK if os.environ.get(env) else FAIL, "API key", f"{env} " + ("is set" if os.environ.get(env) else "is not set"),
               f"set {env}, or put {env}=... in {cfgmod.env_file_path()}")
     elif name in ("codex-cli", "claude-cli"):
@@ -89,30 +90,26 @@ def _check_test_call(r: Report, cfg: cfgmod.Config) -> None:
 def _check_hotkey(r: Report, cfg: cfgmod.Config) -> None:
     from .platform.base import HotkeyListener
 
+    make = HotkeyListener
+    if sys.platform == "darwin":
+        from .platform.macos import CarbonHotkey as make
     try:
-        listener = HotkeyListener(cfg.hotkey, lambda: None)
+        listener = make(cfg.hotkey, lambda: None)
         listener.start()
         time.sleep(0.2)
         listener.stop()
         r.add(OK, "hotkey", cfg.hotkey)
     except Exception as e:
-        hint = "grant Input Monitoring in System Settings > Privacy & Security" if sys.platform == "darwin" \
-            else "check the hotkey syntax, e.g. <ctrl>+<alt>+j"
-        r.add(FAIL, "hotkey", f"{cfg.hotkey}: {e}", hint)
+        r.add(FAIL, "hotkey", f"{cfg.hotkey}: {e}",
+              "another app may use it, or check the syntax, e.g. <ctrl>+<alt>+j")
 
 
 def _check_mac_permissions(r: Report) -> None:
     from .platform.macos import MacPlatform
 
-    p = MacPlatform()
-    r.add(OK if p.accessibility_granted() else FAIL, "Accessibility permission", "",
-          "System Settings > Privacy & Security > Accessibility: add your terminal / Python")
-    im = p.input_monitoring_granted()
-    if im is None:
-        r.add(SKIP, "Input Monitoring permission", "can't check on this macOS")
-    else:
-        r.add(OK if im else FAIL, "Input Monitoring permission", "",
-              "System Settings > Privacy & Security > Input Monitoring: add your terminal / Python")
+    r.add(OK if MacPlatform().accessibility_granted() else FAIL, "Accessibility permission", "",
+          "System Settings > Privacy & Security > Accessibility: turn on the terminal you start this from, "
+          "then restart dictation-polish")
 
 
 def run(call: bool = True, interactive: bool = False, echo: Callable[[str], None] = print) -> int:
@@ -134,7 +131,7 @@ def run(call: bool = True, interactive: bool = False, echo: Callable[[str], None
         _check_hotkey(r, cfg)
     if sys.platform == "darwin":
         _check_mac_permissions(r)
-        r.add(SKIP, "clipboard / button / end-to-end", "macOS UI is milestone M5")
+        r.add(SKIP, "clipboard / button / end-to-end", "not automated on macOS: see docs/manual-test.md")
     elif r.failed == 0:
         from . import selftest
 

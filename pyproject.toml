@@ -9,6 +9,7 @@ dependencies = [
   "python-xlib; sys_platform == 'linux'",
   "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
   "pyobjc-framework-Quartz; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices; sys_platform == 'darwin'",
 ]
 
 [dependency-groups]

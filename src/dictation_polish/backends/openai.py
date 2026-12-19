@@ -1,4 +1,4 @@
-"""OpenAI Chat Completions over plain HTTP (standard library only)."""
+"""OpenAI and DeepSeek: the same Chat Completions request over plain HTTP (standard library only)."""
 
 from __future__ import annotations
 
@@ -9,16 +9,21 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from ..config import env_file_path
 from .base import BackendError, run_cancellable
 
 
 class OpenAIBackend:
     name = "openai"
+    label = "OpenAI"
+    default_key_env = "OPENAI_API_KEY"
+    default_base_url = "https://api.openai.com/v1"
+    max_tokens_param = "max_completion_tokens"
 
     def __init__(self, section: dict[str, Any], timeout: float, build: Any):
         self.model = section.get("model") or ""
-        self.api_key_env = section.get("api_key_env") or "OPENAI_API_KEY"
-        self.base_url = (section.get("base_url") or "https://api.openai.com/v1").rstrip("/")
+        self.api_key_env = section.get("api_key_env") or self.default_key_env
+        self.base_url = (section.get("base_url") or self.default_base_url).rstrip("/")
         # Reasoning models (gpt-5 and later) think before answering; a low effort
         # keeps polishing fast. Empty = don't send it (older models reject it).
         self.reasoning_effort = section.get("reasoning_effort") or ""
@@ -27,17 +32,18 @@ class OpenAIBackend:
 
     def _call(self, system: str, user: str, max_tokens: int) -> str:
         if not self.model:
-            raise BackendError("OpenAI: set [openai] model in config.toml")
+            raise BackendError(f"{self.label}: set [{self.name}] model in config.toml")
         key = os.environ.get(self.api_key_env)
         if not key:
-            raise BackendError(f"OpenAI: environment variable {self.api_key_env} is not set")
+            raise BackendError(f"{self.label}: {self.api_key_env} is not set. "
+                               f"Put {self.api_key_env}=... in {env_file_path()}")
         body = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "max_completion_tokens": max_tokens,
+            self.max_tokens_param: max_tokens,
         }
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
@@ -56,17 +62,29 @@ class OpenAIBackend:
                 detail = json.loads(e.read().decode("utf-8")).get("error", {}).get("message", "")
             except Exception:
                 pass
-            raise BackendError(f"OpenAI: HTTP {e.code} {detail}".strip()) from e
+            raise BackendError(f"{self.label}: HTTP {e.code} {detail}".strip()) from e
         except (urllib.error.URLError, TimeoutError) as e:
-            raise BackendError(f"OpenAI: network error ({e})") from e
+            raise BackendError(f"{self.label}: network error ({e})") from e
         try:
             choice = data["choices"][0]
-            if choice.get("finish_reason") == "length":
-                raise BackendError("OpenAI: result was cut off (length)")
+            reason = choice.get("finish_reason")
+            if reason not in ("stop", None):  # length, content_filter, ...: the text may be incomplete
+                raise BackendError(f"{self.label}: result was cut off ({reason})")
             return choice["message"]["content"] or ""
         except (KeyError, IndexError, TypeError) as e:
-            raise BackendError("OpenAI: unexpected response") from e
+            raise BackendError(f"{self.label}: unexpected response") from e
 
     def polish(self, text: str, cancel: threading.Event) -> str:
         r = self._build(text)
         return run_cancellable(lambda: self._call(r.system, r.user, r.max_tokens), cancel, self.timeout + 5)
+
+
+class DeepSeekBackend(OpenAIBackend):
+    """Same request format. ``reasoning_effort = "none"`` turns DeepSeek's thinking off;
+    leaving it out would turn thinking on at high effort, which is slow."""
+
+    name = "deepseek"
+    label = "DeepSeek"
+    default_key_env = "DEEPSEEK_API_KEY"
+    default_base_url = "https://api.deepseek.com"
+    max_tokens_param = "max_tokens"
