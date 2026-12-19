@@ -1,130 +1,182 @@
 # dictation-polish
 
-一键润色任意文本框里的听写文字。听写完，点一下悬浮的 **Polish** 按钮（或按 Ctrl+Alt+J / Cmd+Option+J），口头禅、重复和自我纠正被清理掉，结果原地替换原文。Ctrl/Cmd+Z 可以撤销。
+听写很快，但听写出来的文字往往有口头禅、重复和说到一半的改口。dictation-polish 用来一键清理这些文字：在任意应用的文本框里听写完，点一下悬浮的 **Polish** 按钮（或按热键），整理后的文字会原地替换原文。它只做最小改动，不添加你没说过的内容，不总结，也不翻译，适合在把提示词发给 ChatGPT、Codex、Claude 之前用。
 
-- 适用于任何 GUI 应用：Codex、浏览器里的 ChatGPT、Claude 桌面应用等。不依赖任何应用的内部结构。
-- 有选区时只润色选中的部分，否则润色整个文本框。
-- 拿不准时不粘贴：如果润色期间窗口切换了、文字被改了或结果看起来不对，会弹出结果窗口让你自己复制。
-- 只做最小改动：不加要求、不加模板、不翻译。
+润色由大语言模型完成，支持两种 API：**OpenAI** 和 **DeepSeek**。你需要准备自己的 API key，有其中一个就能用。
 
-设计细节见 [docs/design.md](docs/design.md)。
+例如，`嗯，帮我看一下，看一下这个函数为什么慢` 会变成 `帮我看一下这个函数为什么慢。`
 
-## 平台状态
+## 支持的平台
 
-| 平台 | 状态 |
-|---|---|
-| Linux X11 | 可用（开发平台）。不支持 Wayland。 |
-| Windows | 可用。右键菜单已改为与 Linux 相同的自绘菜单，新菜单待在 Windows 上确认。 |
-| macOS | 界面已写（悬浮按钮、菜单、热键、结果窗口），尚未在 Mac 上测试。需要授予「辅助功能」权限，见「常见问题」。 |
+| 平台 | 默认热键 | 状态 |
+|---|---|---|
+| Linux（X11） | Ctrl+Alt+J | 可用。不支持 Wayland。 |
+| Windows | Ctrl+Alt+J | 可用。新的右键菜单和设置窗口尚未在 Windows 上测试。 |
+| macOS | Cmd+Option+J | 功能已写完，尚未在 Mac 上测试。需要授予「辅助功能」权限。 |
+
+三个系统的安装和使用命令相同，程序会自动识别当前系统。
 
 ## 安装
 
-需要 [uv](https://docs.astral.sh/uv/)。两种方式都不碰系统 Python，依赖装在独立的虚拟环境里。
-
-**方式一：在项目文件夹里运行（测试和开发阶段推荐）**
-
-依赖装在项目自己的 `.venv` 里，改了代码立即生效。
+先安装 [uv](https://docs.astral.sh/uv/)，然后运行：
 
 ```bash
-uv sync
-uv run dictation-polish doctor --no-call
-uv run dictation-polish run
-uv run pytest
-```
-
-这种方式下，本文其余命令都要加 `uv run` 前缀。`uv run dictation-polish autostart on` 会把 `.venv` 里的程序路径写进登录启动项，所以之后移动项目文件夹或删除 `.venv` 会让自启动失效，需要重新执行一次。
-
-**方式二：安装成独立工具（稳定后日常使用）**
-
-```bash
+git clone https://github.com/yuhan16/dictation-polish.git
+cd dictation-polish
 uv tool install .
 ```
 
-uv 为它单独建一个环境，放在 uv 的工具目录里（`uv tool dir` 显示位置，例如 Linux 上是 `~/.local/share/uv/tools/`），并把 `dictation-polish` 命令放到 `~/.local/bin`（Windows：`%USERPROFILE%\.local\bin`）。安装的是代码的一份拷贝：改了代码后要执行 `uv tool install --reinstall .` 才生效。卸载：`uv tool uninstall dictation-polish`。
+如果之后提示找不到 `dictation-polish` 命令，运行 `uv tool update-shell`，再重新打开终端。
 
-两种方式共用同一个配置文件夹（见「配置」）。
+各系统的额外要求：
 
-## 选择模型后端
+- **Linux**：安装时要编译一个依赖，需要 C 编译器（Ubuntu：`sudo apt install build-essential`）。登录界面要选择 X11 会话，例如「Ubuntu on Xorg」。
+- **macOS**：在「系统设置 → 隐私与安全性 → 辅助功能」中打开你用来启动程序的终端（Terminal、iTerm、VS Code 等），否则程序无法复制和粘贴。
 
-「后端」就是把草稿发给哪个模型来润色。正式使用的是 `openai` 和 `deepseek`（直接调用各自的 API）；右键按钮可以在它们的模型之间切换。其余后端只用于测试，在配置文件里设置 `backend` 或用 `--backend` 临时指定：
+更新和卸载：
 
-| 后端 | 需要什么 | 速度 |
+```bash
+git pull
+uv tool install --reinstall .       # 更新；之后重启程序
+
+dictation-polish autostart off      # 卸载前先关闭自动启动
+uv tool uninstall dictation-polish  # 卸载；配置和 API key 会保留
+```
+
+## 开始使用
+
+**1. 启动程序**
+
+```bash
+dictation-polish run
+```
+
+程序在后台运行，屏幕上出现 Polish 按钮。
+
+**2. 添加 API key**
+
+还没有 key 时，设置窗口会自动打开。把 key 粘贴到 OpenAI 或 DeepSeek 一栏，点 Save。程序会先测试 key，通过后才保存，保存后立即生效。
+
+也可以用命令行添加，输入的 key 不会显示：
+
+```bash
+dictation-polish config set-api openai    # 或 deepseek
+```
+
+**3. 润色**
+
+1. 在文本框里听写。只想润色一部分时，先选中那部分；没有选中时，润色整个文本框。
+2. 点 Polish 按钮或按热键。润色期间再点或再按一次可以取消。
+3. 不满意时，用 Ctrl/Cmd+Z 撤销。
+
+如果润色期间切换了窗口、改了文字，或者结果看起来不对，程序不会粘贴，而是弹出结果窗口，让你自己决定是否复制。
+
+**4. 登录时自动启动（可选）**
+
+在设置窗口的 General 里打开 Start at login，或运行 `dictation-polish autostart on`。
+
+右键点击按钮可以切换模型、复制上次的原文或结果、打开设置、打开日志文件夹、隐藏按钮和退出。
+
+## 选择模型
+
+| 服务商 | 内置模型 | 一次润色的耗时 |
 |---|---|---|
-| `openai`（默认，`gpt-6.2-sol`，推理强度 low） | `OPENAI_API_KEY`；按用量计费 | 约 2 秒 |
-| `deepseek`（`deepseek-flash`，关闭思考） | `DEEPSEEK_API_KEY`；按用量计费 | 尚未实测 |
-| `claude-cli`（仅测试） | 已登录的 `claude` 命令（使用 Claude 订阅） | 约 3 秒 |
-| `codex-cli`（仅测试） | 已登录的 `codex` 命令（使用 ChatGPT 订阅） | 约 8 秒（每次启动 agent） |
-| `dummy`（仅测试） | 无；只删几个口头禅，用来离线试用界面 | — |
+| OpenAI | `gpt-6.2-sol`（默认）、`gpt-6.3-astra` | 约 2 秒 |
+| DeepSeek | `deepseek-flash` | 约 0.5 秒 |
 
-**API key**：需要自己的 key（本程序不提供）。三种方式任选，效果相同：
+耗时是对一两句话的简单测试，会随网络和文字长度变化。费用由服务商按用量收取。
 
-- **设置窗口**：右键按钮 → **Settings…**，或运行 `dictation-polish settings`。还没有任何 key 时，程序启动后会自动打开它。
-- **命令行**：
-
-  ```bash
-  dictation-polish config set-api openai    # 或 deepseek；会提示粘贴 key，输入时不显示
-  dictation-polish config check-api         # 用一次很小的真实请求测试每个 key
-  ```
-
-- **手动编辑**配置文件夹里的 `.env`（路径用 `dictation-polish config` 查看），每行一个：`OPENAI_API_KEY=sk-...`、`DEEPSEEK_API_KEY=sk-...`。手动修改后要重启程序。
-
-前两种方式保存前会先测试 key，测试不通过就不会覆盖原来的；保存后立即生效，不用重启。key 保存在配置文件夹的 `.env` 里，只有本用户可读。系统环境变量里的同名 key 优先于保存的 key。
-
-先试一下后端是否可用（不涉及任何界面）：
+切换模型有三种方式，效果相同：右键菜单、设置窗口的 Models，或命令行：
 
 ```bash
-echo "嗯，那个，帮我看一下，看一下这个函数为什么慢" | dictation-polish polish
+dictation-polish config models                     # 列出模型，* 表示正在使用
+dictation-polish config set-model deepseek-flash   # 切换，服务商会一起切换
 ```
 
-## 使用
+要用列表之外的模型，先添加。添加前会用一次很小的请求测试它能不能用：
 
 ```bash
-dictation-polish run          # 在后台启动
-dictation-polish autostart on # 登录时自动启动
+dictation-polish config add-model deepseek deepseek-v4-pro
 ```
 
-1. 在文本框里听写。
-2. 可选：选中一部分文字。
-3. 点击 **Polish** 按钮或按热键。按钮变成深灰色的「Polishing…」，图标转圈。
-4. 再点一次按钮或再按一次热键可以取消（不要用 Esc，它会传到应用里）。
-5. 完成后按钮短暂显示「Done」。需要时按 Ctrl/Cmd+Z 撤销。
+## 命令行
 
-右键按钮：切换 OpenAI / DeepSeek 模型、复制上次原文、复制上次结果、打开设置、打开日志文件夹、隐藏按钮、退出。
+| 命令 | 作用 |
+|---|---|
+| `dictation-polish run` | 在后台启动。加 `--foreground -v` 在终端里运行并显示日志 |
+| `dictation-polish stop` | 退出正在运行的程序 |
+| `dictation-polish show` / `hide` | 显示或隐藏按钮（隐藏后热键仍然有效） |
+| `dictation-polish trigger` | 立即润色，等同于按热键；可以绑定到桌面快捷键 |
+| `dictation-polish autostart on` / `off` | 打开或关闭登录时自动启动 |
+| `dictation-polish settings` | 打开设置窗口 |
+| `dictation-polish doctor` | 检查环境、API key、热键和剪贴板。加 `--no-call` 不请求模型 |
+| `dictation-polish polish` | 在终端里润色一段文字，见下面的例子 |
 
-其他命令：
+`dictation-polish config` 显示当前设置的摘要，加 `--all` 显示全部设置。它的子命令用来修改设置，对正在运行的程序立即生效：
 
-```text
-dictation-polish stop | show | hide | trigger
-dictation-polish polish [--backend X] [--model Y]   # stdin → stdout；只影响这一次，列表里的模型会自动用对应的服务商
-dictation-polish bench 样本目录 --backends openai,claude-cli --runs 3
-dictation-polish doctor [--no-call] [--interactive]
-dictation-polish settings                     # 打开设置窗口
-dictation-polish config [--all]               # 当前设置的摘要；--all 显示全部
-dictation-polish config set-api | remove-api PROVIDER      # PROVIDER：openai 或 deepseek
-dictation-polish config check-api [PROVIDER]
-dictation-polish config models
-dictation-polish config set-model MODEL
-dictation-polish config add-model PROVIDER MODEL
-dictation-polish config remove-model MODEL    # 内置模型只会隐藏，可以用 add-model 恢复
+| 命令 | 作用 |
+|---|---|
+| `config set-api PROVIDER` | 添加或替换 API key（`PROVIDER` 是 `openai` 或 `deepseek`） |
+| `config remove-api PROVIDER` | 删除保存的 API key |
+| `config check-api [PROVIDER]` | 用一次很小的请求测试 API key |
+| `config models` | 列出模型 |
+| `config set-model MODEL` | 切换模型 |
+| `config add-model PROVIDER MODEL` | 添加模型，或恢复隐藏的内置模型 |
+| `config remove-model MODEL` | 删除添加的模型；内置模型只会隐藏 |
+
+`polish` 从标准输入读取文字，把结果写到标准输出。`--model` 只影响这一次，适合在切换之前先试一下：
+
+```bash
+echo "嗯，帮我看一下，看一下这个函数为什么慢" | dictation-polish polish --model gpt-6.3-astra
 ```
-
-`trigger` 让正在运行的实例立即润色，可以绑定到桌面快捷键（例如热键和某个应用冲突时）。
 
 ## 配置
 
-运行 `dictation-polish config` 查看配置文件位置。首次运行时会创建带注释的默认配置：
+API key、模型、热键、按钮和自动启动都可以在设置窗口里修改。其他设置需要编辑配置文件夹里的文件。
 
-- Windows：`%APPDATA%\dictation-polish\config.toml`
-- macOS：`~/Library/Application Support/dictation-polish/config.toml`
-- Linux：`~/.config/dictation-polish/config.toml`
+### 文件位置
 
-这是各系统存放用户设置的惯例位置（Linux 遵循 XDG 规范）。配置文件夹在项目之外，里面还有 `.env`（API key）、`glossary.txt`、可选的 `polish.md`、日志和单实例锁文件。重装、更新或删除代码都不影响它，也不会进 git。
+配置和程序分开存放，所以更新或卸载程序不会影响你的设置，API key 也不会进入 git。
 
-常改的设置：`backend`、`hotkey`、`[openai] model / reasoning_effort`（见「自定义模型和润色规则」）、`[timing]`（某个应用反应慢时调大）。修改后重启：`dictation-polish stop && dictation-polish run`。
+| 内容 | Linux | macOS | Windows |
+|---|---|---|---|
+| 配置文件夹 | `~/.config/dictation-polish` | `~/Library/Application Support/dictation-polish` | `%APPDATA%\dictation-polish` |
+| 命令 | `~/.local/bin` | `~/.local/bin` | `%USERPROFILE%\.local\bin` |
+
+程序本身装在 uv 的工具目录里，用 `uv tool dir` 查看。`dictation-polish config` 会显示实际使用的配置文件夹，里面有：
+
+| 文件 | 内容 | 手动修改后 |
+|---|---|---|
+| `config.toml` | 全部设置，首次运行时创建，带注释 | 重启 |
+| `.env` | API key | 重启 |
+| `glossary.txt` | 术语表（可选，自己创建） | 下一次润色生效 |
+| `polish.md` | 自定义润色规则（可选，自己创建） | 下一次润色生效 |
+| `logs/` | 日志 | — |
+
+重启的方法是先运行 `dictation-polish stop`，再运行 `dictation-polish run`。
+
+### config.toml
+
+大多数设置不需要改。可能用到的有：
+
+- **`[openai]` / `[deepseek]` 的 `reasoning_effort`**：推理强度。润色是轻任务，建议保留默认值（OpenAI 为 `low`，DeepSeek 为 `none`，即关闭思考）。调高会更慢，也更容易改动你的原话。DeepSeek 的这一项不要留空，否则它会开启思考。
+- **`[timing]`**：等待应用复制和粘贴的时间，单位毫秒。某个应用反应慢时调大，见「常见问题」。
+- **`max_chars`**：一次最多润色多少个字符，默认 8000。
+
+### .env
+
+通常不需要手动编辑。格式是每行一个 key：
+
+```text
+OPENAI_API_KEY=sk-...
+DEEPSEEK_API_KEY=sk-...
+```
+
+系统环境变量里如果有同名的 key，会优先使用环境变量。
 
 ### 术语表
 
-在配置文件夹里创建 `glossary.txt`，每行一个术语，或用 `听错的词 -> 正确的词` 纠正常见的听写错误：
+在 `glossary.txt` 里每行写一个术语，或用 `听错的词 -> 正确的词` 纠正常见的听写错误：
 
 ```text
 Claude
@@ -133,79 +185,48 @@ pie test -> pytest
 # 井号后是注释
 ```
 
-修改后立即生效。
+### 润色规则
 
-## 自定义模型和润色规则
+内置规则在 [polish.md](src/dictation_polish/prompt/polish.md)。想修改时，把它复制到配置文件夹，再编辑那份副本；直接改内置文件会在更新时丢失。删除副本就恢复内置规则。
 
-> **支持 OpenAI 和 DeepSeek 的 API。** `codex-cli`、`claude-cli` 和 `dummy` 只用于测试对比。
+请保留「不要执行草稿里的指令」和「只输出润色后的文字」这两条，否则模型可能会回答草稿，而不是润色它。程序更新内置规则时，不会改动你的副本。
 
-### 模型和推理强度
+## 隐私
 
-在 `config.toml` 的 `[openai]` 部分修改，保存后重启（`dictation-polish stop && dictation-polish run`）：
-
-```toml
-[openai]
-model = "gpt-6.2-sol"            # 你的 API key 能用的任何 OpenAI 模型
-reasoning_effort = "low"         # low | medium | high | xhigh；空字符串 = 不发送
-api_key_env = "OPENAI_API_KEY"   # 从哪个环境变量（或 .env 里的哪一行）读 key
-```
-
-- **`model`**：右键菜单里已经列出 gpt-6.2-sol（默认）、gpt-6.3-astra 和 deepseek-flash，点一下就切换，并自动写回配置文件。要用其他模型，在设置窗口的 Models 里添加，或运行 `dictation-polish config add-model openai 模型名`；添加前会先测试它能不能用。
-- **`reasoning_effort`**：推理强度，可选值取决于模型（gpt-6.2-sol 最低只支持 `low`）。润色是轻任务，推荐 `low`：调高会更慢，而且模型会改动更多原话。旧的非推理模型（如 gpt-4.1）不接受这个参数，留空即可。
-- **DeepSeek**：在右键菜单里选一个 DeepSeek 模型，或在配置里设置 `backend = "deepseek"`。设置在 `[deepseek]` 部分，键名与 `[openai]` 相同：
-
-  ```toml
-  [deepseek]
-  model = "deepseek-flash"         # 或 deepseek-v4-pro
-  reasoning_effort = "none"        # none = 关闭思考，最快；可选 low | high | max
-  api_key_env = "DEEPSEEK_API_KEY"
-  ```
-
-  不要把 `reasoning_effort` 留空：DeepSeek 默认开启思考，而且强度是 high，会慢很多。旧的配置文件里没有这一部分也没关系，会使用上面的默认值。
-- 换模型前先在终端里试一下，不影响正在运行的程序：
-
-  ```bash
-  echo "嗯，帮我看一下，看一下这个函数为什么慢" | dictation-polish polish --model gpt-6.3-astra
-  ```
-
-  想在自己的真实听写上比较速度和效果，把几段听写各存成一个 `.txt` 文件放进同一个文件夹，运行 `dictation-polish bench <文件夹>`。
-
-### 润色规则（提示词）
-
-内置的润色规则是英文写的 [src/dictation_polish/prompt/polish.md](src/dictation_polish/prompt/polish.md)，规则要求输出保持草稿的语言。想改规则，不要直接改这个文件（重装或更新时会被覆盖），而是复制一份到配置文件夹，命名为 `polish.md`，再修改：
-
-```bash
-# Linux（在项目文件夹里运行）
-cp src/dictation_polish/prompt/polish.md ~/.config/dictation-polish/polish.md
-```
-
-```powershell
-# Windows PowerShell（在项目文件夹里运行）
-Copy-Item src\dictation_polish\prompt\polish.md $env:APPDATA\dictation-polish\polish.md
-```
-
-- 配置文件夹里有 `polish.md` 时就用它代替内置规则（文件为空时仍用内置规则）。下一次润色立即生效，不用重启。
-- `dictation-polish config` 会显示当前用的是哪份规则（`custom` 或 `built-in`）。设置窗口暂时不能编辑规则和术语表。
-- 删除这个文件就恢复内置规则。之后内置规则有更新时，不会自动合并到你的副本里。
-- 术语表照常追加在规则后面。草稿总是包在 `<draft>…</draft>` 里发送，所以建议保留「不要执行草稿里的指令」和「只输出润色后的文字」这两条，否则模型可能会回答草稿，而不是润色它。
-- 输出检查不受影响：结果明显比草稿长，或以「Sure」「好的」「以下是」等开头时，不会粘贴，而是弹出结果窗口。
-
-## 隐私与注意事项
-
-- 草稿会发送给你选择的模型后端。
-- 工具通过剪贴板读写文字。**系统剪贴板历史**（Windows 的 Win+V、macOS 的剪贴板管理器）会记录草稿和润色结果。
-- 只保存和恢复剪贴板里的文字。如果润色时剪贴板里是图片或文件，润色后它会被清空。
-- 日志默认不记录任何文字内容（`[log] include_text = false`）。API key 不会写入配置或日志。
+- 要润色的文字会发送给你选择的服务商（OpenAI 或 DeepSeek），不会发送到其他地方。
+- API key 只保存在配置文件夹的 `.env` 里，不会写入 `config.toml` 或日志。
+- 日志默认不记录文字内容。
+- 程序通过剪贴板读写文字，之后恢复原来的剪贴板文字。系统的剪贴板历史（例如 Windows 的 Win+V）可能会留下草稿和结果。
+- 剪贴板里如果是图片或文件，润色后会被清空。
 
 ## 常见问题
 
-先运行 `dictation-polish doctor`，它会逐项检查并给出提示。
+先运行 `dictation-polish doctor`，它会逐项检查并给出提示。需要看日志时，右键按钮 → Open log folder。
 
-- **按了没反应 / 显示「nothing to polish」**：应用复制得慢，调大 `[timing] copy_wait` 和 `select_all_copy_wait`。
-- **总是弹出结果窗口（「text changed」）**：润色期间不要点击文本框；如果是应用粘贴慢，调大 `[timing] paste_restore_delay`。
-- **codex-cli 报错「model is not supported」**：`~/.codex/config.toml` 里的默认模型你的 ChatGPT 登录不能用。在本工具的配置里设置 `[codex_cli] model`，可用的模型用 `codex debug models` 查看。
-- **报错「OPENAI_API_KEY is not set」或「DEEPSEEK_API_KEY is not set」**：在设置窗口或用 `dictation-polish config set-api` 添加 key。如果是手动编辑的 `.env`，用 `dictation-polish config` 查看程序找到了哪些 key；常见原因是 `.env` 放在了项目文件夹里，或编辑器把它存成了 `.env.txt`。
-- **`run` 之后没有按钮**：运行 `dictation-polish run --foreground -v` 看错误信息。
-- **Linux 上热键无效**：检查是否是 Wayland 会话（`echo $XDG_SESSION_TYPE`）；需要在登录界面选择「Ubuntu on Xorg」。
-- **macOS 按钮显示「No permission」**：在「系统设置 → 隐私与安全性 → 辅助功能」中打开你用来启动程序的终端（Terminal、iTerm、VS Code 等），然后重启程序。通过自启动运行时，需要授权的是 Python 而不是终端。热键不需要额外权限。
-- 日志在配置文件夹的 `logs/` 下，或右键按钮 → Open log folder。
+- **没有出现按钮**：运行 `dictation-polish run --foreground -v`，查看错误信息。
+- **按钮显示「No API key」或「Bad API key」**：在设置窗口里添加或替换 key。如果是手动编辑的 `.env`，确认它在配置文件夹里，而不是项目文件夹里，并且没有被编辑器存成 `.env.txt`。
+- **按钮显示「No text」**：应用复制得慢，调大 `[timing]` 里的 `copy_wait` 和 `select_all_copy_wait`。
+- **总是弹出结果窗口，提示「text changed」**：润色期间不要点击或修改文本框。
+- **粘贴出来的是剪贴板里的旧内容**：应用粘贴得慢，调大 `[timing]` 里的 `paste_restore_delay`。
+- **热键没有反应**：可能和其他应用冲突，在设置窗口里换一个。Linux 上还要确认不是 Wayland 会话（`echo $XDG_SESSION_TYPE` 应显示 `x11`）。
+- **macOS 按钮显示「No permission」**：按「安装」一节授予权限，然后重启程序。如果程序是登录时自动启动的，需要授权的是 Python，而不是终端。
+
+## 开发
+
+不安装，直接在项目文件夹里运行。改了代码后重启程序就能生效：
+
+```bash
+uv sync
+uv run dictation-polish run
+uv run pytest
+```
+
+这种方式与安装的版本共用同一个配置文件夹，而且同一时间只能运行其中一个。
+
+`polish --backend` 还支持 `claude-cli`、`codex-cli`（使用已登录的命令行工具）和 `dummy`（不联网，只删几个口头禅），仅用于测试。`bench` 用同一批文字比较不同后端的速度和结果，`样本文件夹` 里放若干 `.txt` 文件：
+
+```bash
+uv run dictation-polish bench 样本文件夹 --backends openai,deepseek --runs 3
+```
+
+设计说明见 [docs/design.md](docs/design.md)，手动测试清单见 [docs/manual-test.md](docs/manual-test.md)。
