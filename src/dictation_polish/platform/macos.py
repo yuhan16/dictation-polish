@@ -37,6 +37,8 @@ KEYCODES = {
     "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 }
 
+MODIFIER_KEYCODES = {"cmd": (55, 54), "alt": (58, 61), "ctrl": (59, 62), "shift": (56, 60)}  # left, right
+
 PERMISSION_HELP = (
     "Accessibility permission is missing: turn on your terminal (or Python) in System Settings > "
     "Privacy & Security > Accessibility, then restart dictation-polish"
@@ -120,11 +122,14 @@ class QuartzKeys:
     def combo(self, char: str) -> None:
         import Quartz
 
-        code = self._keycodes()[char]
+        code, cmd = self._keycodes()[char], MODIFIER_KEYCODES["cmd"][0]
+        held = Quartz.kCGEventFlagMaskCommand
         with self._lock:
-            for down in (True, False):
-                event = Quartz.CGEventCreateKeyboardEvent(None, code, down)
-                Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
+            # Press and release Cmd too, like a keyboard: with only the letter marked "Cmd is
+            # down", macOS goes on reporting Cmd as held afterwards.
+            for keycode, down, flags in ((cmd, True, held), (code, True, held), (code, False, held), (cmd, False, 0)):
+                event = Quartz.CGEventCreateKeyboardEvent(None, keycode, down)
+                Quartz.CGEventSetFlags(event, flags)
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
                 time.sleep(self._delay)
 
@@ -221,10 +226,9 @@ class MacPlatform(BasePlatform):
     def held_modifiers(self) -> set[str]:
         import Quartz
 
-        flags = Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState)
-        return {name for name, mask in (
-            ("cmd", Quartz.kCGEventFlagMaskCommand), ("alt", Quartz.kCGEventFlagMaskAlternate),
-            ("ctrl", Quartz.kCGEventFlagMaskControl), ("shift", Quartz.kCGEventFlagMaskShift)) if flags & mask}
+        # The keys themselves, not CGEventSourceFlagsState: those flags also remember events we sent.
+        return {name for name, codes in MODIFIER_KEYCODES.items()
+                if any(Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateHIDSystemState, c) for c in codes)}
 
     def accessibility_granted(self, prompt: bool = False) -> bool:
         """``prompt`` lets macOS show its "wants to control this computer" dialog."""

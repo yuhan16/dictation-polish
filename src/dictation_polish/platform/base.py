@@ -48,8 +48,9 @@ class BasePlatform:
 
     def modifiers_released(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
-        while self.held_modifiers():
+        while held := self.held_modifiers():
             if time.monotonic() >= deadline:
+                log.info("still held: %s", ", ".join(sorted(held)))
                 return False
             time.sleep(0.02)
         return True

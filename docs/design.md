@@ -139,7 +139,7 @@ class Platform(Protocol):
 - **macOS 不用 pynput**（2026-12-19）：它的监听器在后台线程读取键盘布局（`TISGetInputSourceProperty`），在运行 AppKit 事件循环的进程里可能崩溃。`RegisterEventHotKey` 不需要「输入监控」权限，还会拦住按键（否则 Cmd+Option+J 会在 Chrome 里打开控制台）。按键用 Quartz 事件发送。键位编号对应键盘上的位置，所以每次发送前在主线程读取当前键盘布局（`UCKeyTranslate`）：按美式键位发送的话，法语键盘上的 Cmd+A 会变成 Cmd+Q，退出前台应用。读取失败时退回美式键位。
 - **模拟按键**：Windows 用 `pynput`，macOS 用 Quartz。Linux 直接用 python-xlib 的 XTest 扩展，按键盘自己的 keycode 发送。原因：pynput 的 X11 控制器发送按键时会改写键盘映射，GTK4 应用（如 gnome-text-editor）会丢弃这些事件；直接 XTest 在 Tk、GTK3、GTK4 中都能用（已在开发机上验证）。
 - **热键匹配**：不用 `pynput.GlobalHotKeys`。它按字符匹配，而按住修饰键时字符会变：例如 Windows 上 Ctrl+J 报告为 `'\n'`。我们自己的 `HotkeyListener` 用虚拟键码识别字母和数字，并要求按下的修饰键集合与配置完全一致（多按 Shift 不会触发）。按住热键时系统会重复发送按键，只有第一次算触发，否则会取消刚开始的润色。修饰键不靠监听器自己记录，而是触发时直接查询系统：在 Windows 的锁屏界面松开的键，监听器收不到；X11 上按住 Shift 时，Alt 会报告为另一个键（Meta_L）。
-- **修饰键检测**：每个系统直接查询物理按键状态（Linux：`XQueryKeymap`；Windows：`GetAsyncKeyState`；macOS：`CGEventSourceFlagsState`）。
+- **修饰键检测**：每个系统直接查询物理按键状态（Linux：`XQueryKeymap`；Windows：`GetAsyncKeyState`；macOS：`CGEventSourceKeyState`。不用 `CGEventSourceFlagsState`：它会把我们自己发送的 Cmd+C 留下的标记也算作按住，导致每次都不粘贴；2026-12-19 在 Mac 上发现）。
 
 ### 6.2 各系统说明
 

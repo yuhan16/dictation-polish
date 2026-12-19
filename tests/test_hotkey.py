@@ -1,5 +1,4 @@
 import sys
-import types
 
 import pytest
 
@@ -128,26 +127,72 @@ def test_carbon_hotkey_codes():
         carbon_hotkey("<cmd>+§", KEYCODES)
 
 
-def test_mac_keys_follow_the_keyboard_layout(monkeypatch):
+class FakeQuartz:
+    """Like macOS: the flags of the last event stay, whoever sent it; keys are down until released."""
+
+    kCGEventFlagMaskCommand, kCGEventFlagMaskAlternate = 0x100000, 0x80000
+    kCGEventFlagMaskControl, kCGEventFlagMaskShift = 0x40000, 0x20000
+    kCGHIDEventTap, kCGEventSourceStateHIDSystemState = 0, 1
+
+    def __init__(self):
+        self.sent, self.flags, self.down = [], 0, set()
+
+    def CGEventCreateKeyboardEvent(self, source, code, down):
+        return {"code": code, "down": down, "flags": 0}
+
+    def CGEventSetFlags(self, event, flags):
+        event["flags"] = flags
+
+    def CGEventPost(self, tap, event):
+        self.sent.append((event["code"], event["down"]))
+        self.flags = event["flags"]
+        (self.down.add if event["down"] else self.down.discard)(event["code"])
+
+    def CGEventSourceFlagsState(self, state):
+        return self.flags
+
+    def CGEventSourceKeyState(self, state, code):
+        return code in self.down
+
+
+@pytest.fixture
+def quartz(monkeypatch):
+    fake = FakeQuartz()
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    return fake
+
+
+def test_mac_does_not_take_its_own_keys_for_held_ones(quartz, monkeypatch):
+    """Otherwise every polish ends with "modifier keys were held down"."""
+    from dictation_polish.platform import macos
+
+    monkeypatch.setattr(macos, "_translate_layout", dict)
+    p = macos.MacPlatform(object(), 0)
+    p.send_copy()
+    assert p.modifiers_released(0)
+    assert quartz.flags == 0  # or the user's next click would count as Cmd+click
+    quartz.flags = quartz.kCGEventFlagMaskCommand  # left behind by some other program
+    assert p.modifiers_released(0)
+    for code, name in ((54, "cmd"), (58, "alt"), (62, "ctrl"), (56, "shift")):  # the user's fingers
+        quartz.down = {code}
+        assert p.held_modifiers() == {name} and not p.modifiers_released(0)
+
+
+def test_mac_keys_follow_the_keyboard_layout(quartz, monkeypatch):
     """On a French keyboard the US position of A is Q: Cmd+Q would quit the app in front."""
     from dictation_polish.platform import macos
 
-    sent = []
-    quartz = types.SimpleNamespace(
-        CGEventCreateKeyboardEvent=lambda source, code, down: sent.append((code, down)),
-        CGEventSetFlags=lambda *a: None, CGEventPost=lambda *a: None,
-        kCGEventFlagMaskCommand=1, kCGHIDEventTap=0)
-    monkeypatch.setitem(sys.modules, "Quartz", quartz)
     main_calls = []
     p = macos.MacPlatform(object(), 0, lambda fn: main_calls.append(fn) or fn())
     monkeypatch.setattr(macos, "_translate_layout", lambda: {"a": 12, "q": 0})
     p.send_select_all()
+    assert quartz.sent == [(55, True), (12, True), (12, False), (55, False)]
     p.send_copy()
-    assert sent == [(12, True), (12, False), (8, True), (8, False)]
+    assert quartz.sent[5:7] == [(8, True), (8, False)]
     assert len(main_calls) == 2  # the layout is only read on the main thread
 
     def broken():
         raise OSError("no such library")
     monkeypatch.setattr(macos, "_translate_layout", broken)
     p.send_select_all()
-    assert sent[-1] == (0, False)
+    assert quartz.sent[-2] == (0, False)
