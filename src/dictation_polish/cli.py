@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-from . import __version__, config as cfgmod, instance
+from . import __version__, config as cfgmod, instance, launch
 
 START_WAIT_S = 10.0
 
@@ -34,17 +33,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         from .app import run_foreground
 
         return run_foreground(verbose=args.verbose)
-    # Start a detached copy of ourselves and return.
-    argv = [sys.executable, "-m", "dictation_polish", "run", "--foreground"]
-    kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    if sys.platform == "win32":
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
-        if pythonw.exists():
-            argv[0] = str(pythonw)
-        kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-    else:
-        kwargs["start_new_session"] = True
-    proc = subprocess.Popen(argv, **kwargs)
+    proc = launch.spawn("run", "--foreground")
     # Its output is hidden, so wait until it answers: a crash at startup must not look like success.
     deadline = time.monotonic() + START_WAIT_S
     while time.monotonic() < deadline:
@@ -133,36 +122,168 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_autostart(args: argparse.Namespace) -> int:
-    if sys.platform == "win32":
-        from .platform.windows import autostart
-    elif sys.platform == "darwin":
-        from .platform.macos import autostart
-    else:
-        from .platform.linux_x11 import autostart
-    _out(autostart(args.state == "on"))
+    from .platform import os_module
+
+    _out(os_module().autostart(args.state == "on"))
     return 0
 
+
+def cmd_settings(args: argparse.Namespace) -> int:
+    try:
+        import tkinter
+
+        from .ui import settings_window
+    except ImportError as e:
+        _err(f"error: the settings window needs tkinter ({e}). "
+             "Use the commands instead: dictation-polish config --help")
+        return 1
+    try:
+        return settings_window.run()
+    except tkinter.TclError as e:
+        _err(f"error: can't open a window: {e}")
+        return 1
+
+
+# --- config ... -------------------------------------------------------------------
 
 def cmd_config(args: argparse.Namespace) -> int:
-    path = cfgmod.ensure_config_file()
-    _out(f"config file:   {path}")
-    _out(f"config folder: {cfgmod.config_dir()}")
-    for env in cfgmod.env_file_candidates():
-        names = ", ".join(cfgmod.parse_env_file(env.read_text("utf-8-sig"))) if env.is_file() else "not found"
-        _out(f"API key file:  {env} ({names or 'no keys in it'})")
+    from . import settings
+
+    cfg = cfgmod.load()
     custom = cfgmod.config_dir() / "polish.md"
-    if custom.is_file():
-        _out(f"polish rules:  {custom} (custom)")
-    else:
-        from importlib import resources
-        _out(f"polish rules:  {resources.files('dictation_polish.prompt') / 'polish.md'} (built-in)")
-    try:
-        cfg = cfgmod.load(path)
-    except cfgmod.ConfigError as e:
-        _err(f"error: {e}")
-        return 1
-    _out(json.dumps(cfg.raw, indent=2, ensure_ascii=False))
+    is_custom = custom.is_file() and custom.read_text("utf-8").strip()
+    p = settings.PROVIDERS.get(cfg.backend)
+    _out(f"Provider       {p.title if p else cfg.backend + ' (test)'}")
+    _out(f"Model          {cfg.backend_model() or '-'}")
+    for i, (name, prov) in enumerate(settings.PROVIDERS.items()):
+        _out(f"{'API keys' if i == 0 else '':<14} {prov.title:<9} {_describe_key(cfg, name)}")
+    _out(f"Hotkey         {settings.pretty_hotkey(cfg.hotkey)}")
+    _out(f"Polish rules   {'custom (' + str(custom) + ')' if is_custom else 'built-in'}")
+    _out(f"Config folder  {cfgmod.config_dir()}")
+    if args.all:
+        _out("\nAll settings, including defaults:")
+        _out(json.dumps(cfg.raw, indent=2, ensure_ascii=False))
+    elif p and not settings.key_info(cfg, cfg.backend):
+        _out(f"\nAdd a key with: dictation-polish config set-api {cfg.backend}")
     return 0
+
+
+def _describe_key(cfg: cfgmod.Config, name: str) -> str:
+    from . import settings
+
+    info = settings.key_info(cfg, name)
+    if info.source == "none":
+        return "no key"
+    return f"{info.hint or 'set'} ({'saved' if info.source == 'file' else 'from the system environment'})"
+
+
+def _changed(message: str) -> int:
+    """Print what was done and pass it on to a running app."""
+    from . import settings
+
+    _out(message)
+    reply = settings.apply()
+    if reply not in (None, "ok"):
+        _err(f"warning: {reply}")
+    return 0
+
+
+def cmd_set_api(args: argparse.Namespace) -> int:
+    from . import settings
+
+    cfg, p = cfgmod.load(), settings.provider(args.provider)
+    if sys.stdin.isatty():
+        import getpass
+
+        _out(f"Get a key at {p.key_url}")
+        key = getpass.getpass(f"Paste your {p.title} API key (it stays hidden): ")
+    else:
+        key = sys.stdin.readline()
+    key = settings.clean_key(key)
+    if not args.no_check:
+        _out("Testing the key...")
+        result = settings.check(cfg, p.name, key=key)
+        if not result.key_accepted:
+            _err(f"{p.title}: {result.message}. Nothing was changed. To save it anyway, add --no-check")
+            return 1
+        if not result.ok:
+            _err(f"warning: {result.message}")
+    switched = settings.set_key(cfg, p.name, key)
+    also = f" and {p.title} is now used for polishing" if switched else ""
+    return _changed(f"{p.title} key saved{also}.")
+
+
+def cmd_remove_api(args: argparse.Namespace) -> int:
+    from . import settings
+
+    cfg, p = cfgmod.load(), settings.provider(args.provider)
+    settings.remove_key(cfg, p.name)
+    return _changed(f"{p.title} key removed.")
+
+
+def cmd_check_api(args: argparse.Namespace) -> int:
+    from . import settings
+
+    cfg = cfgmod.load()
+    names = [settings.provider(args.provider).name] if args.provider else list(settings.PROVIDERS)
+    working = 0
+    for name in names:
+        if not settings.key_info(cfg, name):
+            _out(f"{settings.PROVIDERS[name].title:<9} no key")
+            continue
+        result = settings.check(cfg, name)
+        working += result.ok
+        _out(f"{settings.PROVIDERS[name].title:<9} {result.message} ({cfg.backend_model(name)})")
+    if not working:
+        _err("no usable API key. Add one with: dictation-polish config set-api openai")
+    return 0 if working else 1
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    from . import settings
+
+    cfg = cfgmod.load()
+    for name, p in settings.PROVIDERS.items():
+        _out(p.title + ("" if settings.key_info(cfg, name) else " (no key)"))
+        for m in settings.models(cfg, name):
+            notes = ["built-in" if m.builtin else "added"] + (["hidden"] if m.hidden else [])
+            _out(f"  {'*' if m.active else ' '} {m.name:<22} {', '.join(notes)}")
+    return 0
+
+
+def cmd_set_model(args: argparse.Namespace) -> int:
+    from . import settings
+
+    cfg = cfgmod.load()
+    name = settings.find_model(cfg, args.model)
+    settings.set_model(cfg, name, args.model)
+    if not settings.key_info(cfg, name):
+        _err(f"warning: no {settings.PROVIDERS[name].title} key yet. Add one with: "
+             f"dictation-polish config set-api {name}")
+    return _changed(f"Now using {args.model} ({settings.PROVIDERS[name].title}).")
+
+
+def cmd_add_model(args: argparse.Namespace) -> int:
+    from . import settings
+
+    cfg, p = cfgmod.load(), settings.provider(args.provider)
+    if not args.no_check:
+        result = settings.check(cfg, p.name, model=args.model)
+        if not result.ok:
+            _err(f"{args.model}: {result.message}. Nothing was changed. To add it anyway, add --no-check")
+            return 1
+    settings.add_model(cfg, p.name, args.model)
+    return _changed(f"{args.model} added. Use it with: dictation-polish config set-model {args.model}")
+
+
+def cmd_remove_model(args: argparse.Namespace) -> int:
+    from . import settings
+
+    cfg = cfgmod.load()
+    name = settings.find_model(cfg, args.model)
+    done = settings.remove_model(cfg, name, args.model)
+    back = f" Show it again with: dictation-polish config add-model {name} {args.model}" if done == "hidden" else ""
+    return _changed(f"{args.model} {done}.{back}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -203,8 +324,31 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("state", choices=["on", "off"])
     a.set_defaults(func=cmd_autostart)
 
-    c = sub.add_parser("config", help="print config path and effective settings")
+    s = sub.add_parser("settings", help="open the settings window")
+    s.set_defaults(func=cmd_settings)
+
+    c = sub.add_parser("config", help="show or change settings: API keys and models")
+    c.add_argument("--all", action="store_true", help="also print every setting")
     c.set_defaults(func=cmd_config)
+    csub = c.add_subparsers(dest="config_command", metavar="COMMAND")
+
+    def add(name: str, func, help_: str, *positional: str) -> argparse.ArgumentParser:
+        sp = csub.add_parser(name, help=help_, description=help_)
+        for arg in positional:
+            sp.add_argument(arg, help="openai or deepseek" if arg == "provider" else None)
+        sp.set_defaults(func=func)
+        return sp
+
+    add("set-api", cmd_set_api, "save or replace an API key (asks for it)", "provider").add_argument(
+        "--no-check", action="store_true", help="save without testing the key")
+    add("remove-api", cmd_remove_api, "delete a saved API key", "provider")
+    add("check-api", cmd_check_api, "test the saved API keys with one tiny request each").add_argument(
+        "provider", nargs="?", help="only this one")
+    add("models", cmd_models, "list the models")
+    add("set-model", cmd_set_model, "choose the model used for polishing", "model")
+    add("add-model", cmd_add_model, "add a model, or show a hidden one again", "provider", "model").add_argument(
+        "--no-check", action="store_true", help="add without testing the model")
+    add("remove-model", cmd_remove_model, "remove an added model or hide a built-in one", "model")
     return p
 
 
@@ -214,8 +358,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         args = parser.parse_args(["run", *(argv or [])])
+    from .settings import SettingsError
+
     try:
         return args.func(args)
     except cfgmod.ConfigError as e:
         _err(f"config error: {e}")
         return 1
+    except SettingsError as e:
+        _err(f"error: {e}")
+        return 1
+    except KeyboardInterrupt:
+        return 130

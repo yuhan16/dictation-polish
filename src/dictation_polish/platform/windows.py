@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 from ctypes import wintypes
 from typing import Any, Hashable
@@ -125,3 +126,18 @@ def autostart(enable: bool) -> str:
         except FileNotFoundError:
             pass
         return f"removed HKCU\\{RUN_KEY}\\{RUN_VALUE}"
+
+
+def autostart_enabled() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, RUN_VALUE)
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def open_path(path: str) -> None:
+    os.startfile(path)  # type: ignore[attr-defined]

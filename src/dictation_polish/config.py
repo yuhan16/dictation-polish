@@ -259,6 +259,11 @@ def parse_env_file(text: str) -> dict[str, str]:
     return out
 
 
+# Keys this process took from a .env file, so we can tell them from real
+# environment variables, reload them, and not pass them on to child processes.
+_from_env_file: dict[str, str] = {}
+
+
 def load_env_file(path: Path | None = None) -> list[str]:
     """Put keys from the .env file(s) into os.environ, unless already set.
 
@@ -273,8 +278,56 @@ def load_env_file(path: Path | None = None) -> list[str]:
         for key, value in parse_env_file(p.read_text(encoding="utf-8-sig")).items():
             if value and not os.environ.get(key):
                 os.environ[key] = value
+                _from_env_file[key] = value
                 loaded.append(key)
     return loaded
+
+
+def key_is_from_file(name: str) -> bool:
+    return name in _from_env_file and os.environ.get(name) == _from_env_file[name]
+
+
+def reload_env_file() -> None:
+    """Read the .env file(s) again after a change; real environment variables stay."""
+    for name in list(_from_env_file):
+        if key_is_from_file(name):
+            del os.environ[name]
+    _from_env_file.clear()
+    load_env_file()
+
+
+def child_env() -> dict[str, str]:
+    """The environment for another copy of ourselves: it reads the .env file itself."""
+    return {k: v for k, v in os.environ.items() if not key_is_from_file(k)}
+
+
+def write_env_key(name: str, value: str | None) -> None:
+    """Set ``name`` in the config folder's .env, or with None remove it from every .env we read.
+
+    Other lines stay as they are. The file is readable only by the user.
+    """
+    for path in env_file_candidates() if value is None else [env_file_path()]:
+        if value is None and not path.is_file():
+            continue
+        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        new = None if value is None else f"{name}={value}"
+        out: list[str] = []
+        for line in lines:
+            if name not in parse_env_file(line):
+                out.append(line)
+            elif new is not None:  # the first occurrence is replaced, later ones are dropped
+                out.append(new)
+                new = None
+        if new is not None:
+            out.append(new)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path = path.resolve()  # keep a symlinked .env a symlink
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.unlink(missing_ok=True)
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+            fh.write("".join(line + "\n" for line in out))
+        os.replace(tmp, path)
+    reload_env_file()
 
 
 # --- small in-place TOML edits ------------------------------------------------

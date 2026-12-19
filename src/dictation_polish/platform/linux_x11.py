@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -175,3 +176,11 @@ def autostart(enable: bool) -> str:
         encoding="utf-8",
     )
     return f"wrote {path}"
+
+
+def autostart_enabled() -> bool:
+    return _desktop_file().is_file()
+
+
+def open_path(path: str) -> None:
+    subprocess.Popen(["xdg-open", path])

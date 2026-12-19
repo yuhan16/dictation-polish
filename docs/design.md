@@ -183,6 +183,16 @@ class Platform(Protocol):
 - 普通窗口，可以获取焦点（此时不会再粘贴任何东西）。
 - 显示弹出的原因（「window changed」「text changed」「result looked suspicious」），只读文本框中的润色结果，以及按钮：Copy、Copy original、Close。
 
+**设置窗口**（2026-12-19，`ui/settings_window.py`）
+- 一个窗口，左侧是分区（参考 Notion）：API keys、Models、General。以后新增设置只需要加一个分区。
+- 三个系统共用一份 Tk 代码，以独立进程运行（`dictation-polish settings`）。macOS 只有悬浮按钮必须用 AppKit（点击时不能抢焦点），普通窗口没有这个限制；放在独立进程里，Tk 就不会和 AppKit 的事件循环冲突。
+- 窗口、命令行和右键菜单都只通过 `settings.py` 修改设置，所以行为一致。每次修改后通过本地 socket 发送 `reload`，正在运行的程序立即重新读取配置、`.env` 和热键。
+- API key：先测试再保存，测试失败不覆盖原来的 key（可以选「Save anyway」）；只显示最后四位；没有 key 时显示「No key」和输入框。key 来自系统环境变量时只能测试，不能修改，因为环境变量优先。当前服务商没有 key 时，保存另一家的 key 会自动切换过去。
+- 模型：内置模型（gpt-6.2-sol、gpt-6.3-astra、deepseek-flash）只能隐藏，添加的模型可以删除；正在使用的不能隐藏或删除。列表存在 `config.toml` 各服务商部分的 `extra_models` 和 `hidden_models`。添加前用一次很小的请求测试；不接受 `reasoning_effort` 的旧模型会自动去掉这个参数重试。
+- 开关和模型选择立即生效，只有 API key、热键和添加模型需要按按钮。
+- 还没有任何 key 时，程序启动后自动打开这个窗口；右键菜单里没有 key 的服务商显示「Add API key…」。
+- 从程序启动子进程时，会先去掉来自 `.env` 的变量（`config.child_env`），否则子进程会把它们当成系统环境变量。
+
 **提示**：「nothing to polish」和错误只在按钮上短暂改变文字，v1 不使用系统通知。实现说明：错误在按钮上显示约 5 秒（截断到 48 个字符），完整信息写入日志和右键菜单。
 
 ## 8. 模型后端
@@ -331,7 +341,9 @@ dictation-polish polish         # stdin → stdout，无 UI（用于测试规则
 dictation-polish bench DIR      # 后端的延迟/质量对比
 dictation-polish doctor         # 环境检查，见 12 节；--no-call、--interactive
 dictation-polish autostart on|off
-dictation-polish config         # 打印配置路径和生效的设置
+dictation-polish settings       # 打开设置窗口
+dictation-polish config         # 当前设置的摘要；--all 打印全部生效的设置
+                                # 子命令：set-api、remove-api、check-api、models、set-model、add-model、remove-model
 ```
 
 单实例：配置文件夹中的锁文件，加上本地 socket（Windows 上是命名管道）。`stop`、`show`、`hide`、`trigger` 通过它发送命令。实现说明：用 `multiprocessing.connection`，认证密钥每次启动随机生成，保存在只有本用户可读的 `instance.key` 中。
@@ -387,6 +399,8 @@ dictation-polish/
     cli.py
     config.py
     app.py                     # 后台程序：单实例、UI、热键、controller
+    settings.py                # 设置的全部操作：key、模型、热键、自启动
+    launch.py                  # 启动自己的另一个进程
     controller.py              # 把热键/按钮 → 流程 → UI 串起来
     logsetup.py
     instance.py                # 单实例 + 命令
@@ -397,9 +411,9 @@ dictation-polish/
     prompt/polish.md
     prompt/build.py
     prompt/sanitize.py
-    backends/{__init__,base,openai,cli,dummy}.py
+    backends/{__init__,base,errors,openai,cli,dummy}.py
     platform/{__init__,base,windows,macos,linux_x11}.py
-    ui/{__init__,theme,icons,tk_ui,macos_ui}.py
+    ui/{__init__,theme,icons,tk_ui,macos_ui,settings_window}.py
   tests/
     fakes.py
     test_cycle.py
@@ -408,6 +422,7 @@ dictation-polish/
     test_backends.py
     test_hotkey.py
     test_instance.py
+    test_settings.py
 ```
 
 ### 依赖

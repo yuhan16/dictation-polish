@@ -25,6 +25,18 @@ def check_supported() -> None:
         raise UnsupportedPlatform(f"unsupported OS: {sys.platform}")
 
 
+def os_module():
+    """The module for this OS. Besides its platform class, each one has ``autostart(enable)``,
+    ``autostart_enabled()`` and ``open_path(path)``."""
+    if sys.platform == "win32":
+        from . import windows as module
+    elif sys.platform == "darwin":
+        from . import macos as module
+    else:
+        from . import linux_x11 as module
+    return module
+
+
 def create(clipboard: Clipboard | None, key_delay: float) -> BasePlatform:
     check_supported()
     if sys.platform == "win32":

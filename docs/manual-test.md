@@ -40,6 +40,9 @@ dictation-polish doctor --interactive
 - [ ] `dictation-polish hide` / `show` / `stop` 都生效；`stop` 后再 `run` 可以重新启动。
 - [ ] 右键菜单切换模型后，`config.toml` 中的 `backend` 和对应部分（`[openai]` 或 `[deepseek]`）的 `model` 被更新，注释保留。
 - [ ] Windows：右键菜单是圆角自绘样式；点击其他应用或桌面时关闭；打开和关闭菜单后，文本框仍有焦点，可以直接打字。
+- [ ] 没有任何 key 时启动，设置窗口自动打开。粘贴错误的 key 会被拒绝；粘贴正确的 key 后，不重启就能润色。
+- [ ] 设置窗口：能用 Ctrl/Cmd+V 粘贴 key；文字清晰、没有被截断；改热键后新热键立即生效；开关「Start at login」后重新登录确认。
+- [ ] 设置窗口已打开时再点「Settings…」，原来的窗口回到最前面。
 - [ ] 后端出错时（例如临时断网），按钮显示简短的错误；右键菜单里有「Last: …」。
 - [ ] 日志文件中每次润色一行，不含文字内容。
 

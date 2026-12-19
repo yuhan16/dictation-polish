@@ -6,7 +6,7 @@ import logging
 import signal
 import sys
 
-from . import config as cfgmod, instance, logsetup
+from . import config as cfgmod, instance, logsetup, settings
 from .platform import create as create_platform
 
 log = logging.getLogger(__name__)
@@ -68,6 +68,8 @@ def _run(cfg: cfgmod.Config) -> int:
         if not cfg.ui.get("show_button", True):
             controller.button.hide()
         controller.start_hotkey()
+        if cfg.backend in settings.PROVIDERS and not any(settings.key_info(cfg, n) for n in settings.PROVIDERS):
+            controller.open_settings()  # nothing works without a key, so ask for one
         problem = platform.missing_permission()
         if problem:
             log.warning("%s", problem)

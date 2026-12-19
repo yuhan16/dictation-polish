@@ -57,6 +57,8 @@ def shapes(name: str, frame: int) -> list[tuple[str, list[Point]]]:
         return [("line", [(6.5, 6.5), (17.5, 17.5)]), ("line", [(17.5, 6.5), (6.5, 17.5)])]
     if name == "minus":
         return [("line", [(6, 12), (18, 12)])]
+    if name == "plus":
+        return [("line", [(6, 12), (18, 12)]), ("line", [(12, 6), (12, 18)])]
     if name == "copy":
         return [("line", [(9, 8), (19, 8), (20, 9), (20, 19), (19, 20), (9, 20), (8, 19), (8, 9), (9, 8)]),
                 ("line", [(16, 8), (16, 5), (15, 4), (5, 4), (4, 5), (4, 15), (5, 16), (8, 16)])]
@@ -68,10 +70,16 @@ def shapes(name: str, frame: int) -> list[tuple[str, list[Point]]]:
                 ("line", [(4, 4), (20, 20)])]
     if name == "power":
         return [("line", _arc(12, 13, 7.5, 60, -240, 30)), ("line", [(12, 3.5), (12, 12)])]
+    if name == "sliders":
+        out = []
+        for y, knob in ((6, 15), (12, 8), (18, 14)):
+            out += [("line", [(4, y), (knob - 2.5, y)]), ("line", [(knob + 2.5, y), (20, y)]),
+                    ("line", _ellipse(knob, y, 2.2, 2.2, 16))]
+        return out
     raise KeyError(f"unknown icon {name!r}")
 
 
-ICONS = ("sparkles", "spinner", "check", "x", "minus", "copy", "folder", "eye-off", "power")
+ICONS = ("sparkles", "spinner", "check", "x", "minus", "copy", "folder", "eye-off", "power", "sliders", "plus")
 
 
 def _seg_dist(px: float, py: float, a: Point, b: Point) -> float:

@@ -21,7 +21,7 @@ from . import config
 
 log = logging.getLogger(__name__)
 
-COMMANDS = ("ping", "stop", "show", "hide", "trigger")
+COMMANDS = ("ping", "stop", "show", "hide", "trigger", "reload")
 
 
 class AlreadyRunning(Exception):

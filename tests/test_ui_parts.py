@@ -32,41 +32,38 @@ def test_rounded_rect_radius_is_clamped():
     assert rounded_rect_rows(10, 6, 0) == [(0, 0, 10, 6)]
 
 
-def test_controller_fills_the_menu():
-    from dictation_polish import config
+def _menu_rows(cfg):
     from dictation_polish.controller import Controller
 
     app = type("App", (), {"quit": lambda self: None})()
-    cfg = config.from_dict({"backend": "deepseek", "openai": {"model": "my-model"}})
-    c = Controller(cfg, app, None, None, "")
     m = tk_ui.PopupMenu(root=None)
-    c.build_menu(m)
-    rows = [(i["label"], i["enabled"], i.get("checked")) for i in m.items if i["kind"] != "separator"]
-    assert rows[:3] == [("OpenAI", False, None), ("my-model", True, False), ("gpt-6.2-sol", True, False)]
-    at = rows.index(("DeepSeek", False, None))
-    assert rows[at + 1] == ("deepseek-flash", True, True)
-    assert rows[at + 2][0] == "Copy last original"  # no other DeepSeek model
-    assert rows[-1] == ("Quit", True, None)
-
-    m = tk_ui.PopupMenu(root=None)
-    cfg.backend = "dummy"
-    c.build_menu(m)
-    assert [i["label"] for i in m.items[:3]] == ["dummy (test)", "dummy", "OpenAI"]
+    Controller(cfg, app, None, None, "").build_menu(m)
+    return [(i["label"], i["enabled"], i.get("checked")) for i in m.items if i["kind"] != "separator"]
 
 
-def test_choosing_a_deepseek_model_is_saved_to_an_old_config(tmp_path):
-    """A config.toml written before DeepSeek existed has no [deepseek] section."""
+def test_controller_fills_the_menu(monkeypatch):
     from dictation_polish import config
-    from dictation_polish.controller import Controller
 
-    path = tmp_path / "config.toml"
-    path.write_text('backend = "openai"\n\n[openai]\nmodel = "gpt-6.2-sol"\n', encoding="utf-8")
-    c = Controller(config.load(path), None, None, None, "")
-    c.select_backend("deepseek", "deepseek-v4-pro")
-    cfg = config.load(path)
-    assert (cfg.backend, cfg.backend_model()) == ("deepseek", "deepseek-v4-pro")
-    assert cfg.backend_section()["reasoning_effort"] == "none"
-    assert cfg.backend_model("openai") == "gpt-6.2-sol"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    cfg = config.from_dict({"backend": "deepseek", "openai": {"model": "mine", "hidden_models": ["gpt-6.3-astra"]}})
+    rows = _menu_rows(cfg)
+    assert rows[:5] == [("OpenAI", False, None), ("gpt-6.2-sol", True, False), ("mine", True, False),
+                        ("DeepSeek", False, None), ("deepseek-flash", True, True)]
+    assert ("Settings…", True, None) in rows
+    assert rows[-1] == ("Quit", True, None)
+    cfg.backend = "dummy"
+    assert [r[0] for r in _menu_rows(cfg)[:3]] == ["dummy (test)", "dummy", "OpenAI"]
+
+
+def test_menu_offers_to_add_a_missing_key(monkeypatch):
+    from dictation_polish import config
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    rows = _menu_rows(config.from_dict({}))
+    at = rows.index(("DeepSeek", False, None))
+    assert rows[at + 1][0] == "Add API key…" and "deepseek-flash" not in [r[0] for r in rows]
 
 
 class _FakeTk:

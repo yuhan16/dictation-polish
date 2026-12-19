@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import urllib.error
@@ -12,6 +13,8 @@ from typing import Any
 from ..config import env_file_path
 from .base import BackendError, run_cancellable
 
+log = logging.getLogger(__name__)
+
 
 class OpenAIBackend:
     name = "openai"
@@ -20,7 +23,8 @@ class OpenAIBackend:
     default_base_url = "https://api.openai.com/v1"
     max_tokens_param = "max_completion_tokens"
 
-    def __init__(self, section: dict[str, Any], timeout: float, build: Any):
+    def __init__(self, section: dict[str, Any], timeout: float, build: Any, key: str | None = None):
+        self._key = key  # None: read the environment at each call
         self.model = section.get("model") or ""
         self.api_key_env = section.get("api_key_env") or self.default_key_env
         self.base_url = (section.get("base_url") or self.default_base_url).rstrip("/")
@@ -33,7 +37,7 @@ class OpenAIBackend:
     def _call(self, system: str, user: str, max_tokens: int) -> str:
         if not self.model:
             raise BackendError(f"{self.label}: set [{self.name}] model in config.toml")
-        key = os.environ.get(self.api_key_env)
+        key = self._key or os.environ.get(self.api_key_env)
         if not key:
             raise BackendError(f"{self.label}: {self.api_key_env} is not set. "
                                f"Put {self.api_key_env}=... in {env_file_path()}")
@@ -62,6 +66,12 @@ class OpenAIBackend:
                 detail = json.loads(e.read().decode("utf-8")).get("error", {}).get("message", "")
             except Exception:
                 pass
+            if e.code == 400 and "reasoning_effort" in body and "reasoning_effort" in detail:
+                # Older models such as gpt-4.1 don't take it: go on without, also next time.
+                log.warning("%s: %s doesn't accept reasoning_effort=%s; sending none",
+                            self.label, self.model, self.reasoning_effort)
+                self.reasoning_effort = ""
+                return self._call(system, user, max_tokens)
             raise BackendError(f"{self.label}: HTTP {e.code} {detail}".strip()) from e
         except (urllib.error.URLError, TimeoutError) as e:
             raise BackendError(f"{self.label}: network error ({e})") from e
@@ -74,9 +84,13 @@ class OpenAIBackend:
         except (KeyError, IndexError, TypeError) as e:
             raise BackendError(f"{self.label}: unexpected response") from e
 
+    def call(self, r: Any) -> str:
+        """Send one ``prompt.build.Request`` and wait for the answer."""
+        return self._call(r.system, r.user, r.max_tokens)
+
     def polish(self, text: str, cancel: threading.Event) -> str:
         r = self._build(text)
-        return run_cancellable(lambda: self._call(r.system, r.user, r.max_tokens), cancel, self.timeout + 5)
+        return run_cancellable(lambda: self.call(r), cancel, self.timeout + 5)
 
 
 class DeepSeekBackend(OpenAIBackend):

@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import plistlib
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -193,3 +194,11 @@ def autostart(enable: bool) -> str:
             "ProcessType": "Interactive",
         }, f)
     return f"wrote {path}"
+
+
+def autostart_enabled() -> bool:
+    return _plist_path().is_file()
+
+
+def open_path(path: str) -> None:
+    subprocess.Popen(["open", path])
