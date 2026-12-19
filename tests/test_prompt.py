@@ -43,15 +43,14 @@ def test_glossary_parsing_and_block():
     assert "- pytest" not in req.system and "- pie test -> pytest" in req.system
 
 
+def test_glossary_hash_inside_a_word():
+    assert build.parse_glossary("see sharp -> C#  # language\nF#\n#C\n") == [("see sharp", "C#"), (None, "F#")]
+
+
 def test_glossary_file(isolated_config_dir):
     isolated_config_dir.mkdir(parents=True)
     (isolated_config_dir / "glossary.txt").write_text("Codex\n", encoding="utf-8")
     assert build.load_glossary(isolated_config_dir) == [(None, "Codex")]
-
-
-def test_combined_prompt_has_both_parts():
-    req = build.build_request("draft")
-    assert req.combined().startswith(req.system) and req.combined().endswith(req.user)
 
 
 @pytest.mark.parametrize("raw,expected", [

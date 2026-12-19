@@ -17,7 +17,7 @@ from .backends.errors import short_error
 from .backends.openai import DeepSeekBackend, OpenAIBackend
 from .config import Config
 from .platform import os_module
-from .platform.base import parse_hotkey
+from .platform.base import NAMED_KEYS, parse_hotkey
 from .prompt.build import Request
 
 CHECK_TIMEOUT_S = 20
@@ -67,6 +67,7 @@ def _save(cfg: Config, section: str | None, key: str, value: object) -> None:
 class KeyInfo:
     source: str  # "none", "file" (our .env) or "environment"
     hint: str = ""  # the last characters, never the whole key
+    saved: bool = False  # in our .env, even if the environment comes first
 
     def __bool__(self) -> bool:
         return self.source != "none"
@@ -82,7 +83,14 @@ def key_info(cfg: Config, name: str) -> KeyInfo:
     if not value:
         return KeyInfo("none")
     hint = "…" + value[-4:] if len(value) >= 12 else ""
-    return KeyInfo("file" if cfgmod.key_is_from_file(env) else "environment", hint)
+    if cfgmod.key_is_from_file(env):
+        return KeyInfo("file", hint, saved=True)
+    return KeyInfo("environment", hint, saved=cfgmod.env_file_has(env))
+
+
+def environment_note(cfg: Config, name: str) -> str:
+    return (f"{key_name(cfg, name)} is also set in the environment and comes first there. The saved key is used "
+            "where it isn't set, for example when the app starts at login.")
 
 
 def clean_key(text: str) -> str:
@@ -96,10 +104,10 @@ def clean_key(text: str) -> str:
 
 def set_key(cfg: Config, name: str, key: str) -> bool:
     """Save a key. Returns True if this provider was also made the active one, because the
-    active one has no key."""
-    if key_info(cfg, name).source == "environment":
-        raise SettingsError(f"{key_name(cfg, name)} is set in your system environment, which comes first. "
-                            "Change or remove it there.")
+    active one has no key.
+
+    A variable in the environment is no reason to refuse: one exported in a shell
+    doesn't exist for the app when it starts at login."""
     cfgmod.write_env_key(key_name(cfg, name), clean_key(key))
     if cfg.backend in PROVIDERS and not key_info(cfg, cfg.backend):
         set_model(cfg, name, cfg.backend_model(name))
@@ -108,11 +116,11 @@ def set_key(cfg: Config, name: str, key: str) -> bool:
 
 
 def remove_key(cfg: Config, name: str) -> None:
-    source = key_info(cfg, name).source
-    if source == "none":
+    info = key_info(cfg, name)
+    if not info.saved:
+        if info:
+            raise SettingsError(f"{key_name(cfg, name)} is set in your system environment; remove it there")
         raise SettingsError(f"no {PROVIDERS[name].title} key is saved")
-    if source == "environment":
-        raise SettingsError(f"{key_name(cfg, name)} is set in your system environment; remove it there")
     cfgmod.write_env_key(key_name(cfg, name), None)
 
 
@@ -196,7 +204,7 @@ def backend_for_model(cfg: Config, model: str) -> str:
 
 def _set_list(cfg: Config, name: str, key: str, values: list[str]) -> None:
     if values != cfg.sections[name].get(key, []):
-        _save(cfg, cfgmod.BACKEND_SECTIONS[name], key, values)
+        _save(cfg, name, key, values)
         cfg.sections[name][key] = values
 
 
@@ -226,7 +234,7 @@ def remove_model(cfg: Config, name: str, model: str) -> str:
     if not others:
         raise SettingsError(f"{model} is the only {PROVIDERS[name].title} model left")
     if model == cfg.backend_model(name):  # the choice of a provider that isn't active
-        _save(cfg, cfgmod.BACKEND_SECTIONS[name], "model", others[0])
+        _save(cfg, name, "model", others[0])
         cfg.sections[name]["model"] = others[0]
     section = cfg.sections[name]
     if found.builtin:
@@ -238,8 +246,11 @@ def remove_model(cfg: Config, name: str, model: str) -> str:
 
 def set_model(cfg: Config, name: str, model: str) -> None:
     """Use this provider and model for polishing."""
+    old, extra = cfg.backend_model(name), cfg.sections[name].get("extra_models", [])
+    if old and old != model and old not in (*PROVIDERS[name].models, *extra):
+        _set_list(cfg, name, "extra_models", [*extra, old])  # set by hand in config.toml: keep it listed
     _save(cfg, None, "backend", name)
-    _save(cfg, cfgmod.BACKEND_SECTIONS[name], "model", model)
+    _save(cfg, name, "model", model)
     cfg.backend = name
     cfg.sections[name]["model"] = model
 
@@ -250,9 +261,12 @@ _KEY_TITLES = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "cmd": "Cmd"}
 
 
 def pretty_hotkey(spec: str) -> str:
-    """``"<ctrl>+<alt>+j"`` -> ``"Ctrl+Alt+J"``."""
-    mods, main = parse_hotkey(spec)
-    return "+".join([t for m, t in _KEY_TITLES.items() if m in mods] + [main.upper() if len(main) <= 3 else main.title()])
+    """``"<ctrl>+<alt>+j"`` -> ``"Ctrl+Alt+J"``. A bad hotkey from config.toml comes back as it is."""
+    try:
+        mods, main = parse_hotkey(spec)
+    except ValueError:
+        return spec
+    return "+".join([t for m, t in _KEY_TITLES.items() if m in mods] + [main.title().replace("_", "")])
 
 
 def set_hotkey(cfg: Config, text: str) -> None:
@@ -263,6 +277,10 @@ def set_hotkey(cfg: Config, text: str) -> None:
         mods, main = frozenset(), ""
     if not mods - {"shift"}:  # Shift alone would fire while typing capitals
         raise SettingsError("use Ctrl, Alt or Cmd plus one key, for example Ctrl+Alt+J")
+    if not (len(main) == 1 and main.isascii() and main.isalnum()) and main not in NAMED_KEYS:
+        raise SettingsError(f"{main!r} can't be used; choose a letter, a digit, F1 to F12 or a key such as Space or Home")
+    if "shift" in mods and main.isdigit():  # X11 reports Shift+1 as "!"
+        raise SettingsError("Shift doesn't work together with a digit; choose a letter or F1 to F12")
     spec = "+".join([f"<{m}>" for m in _KEY_TITLES if m in mods] + [main if len(main) == 1 else f"<{main}>"])
     _save(cfg, None, "hotkey", spec)
     cfg.hotkey = spec

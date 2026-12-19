@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -37,7 +38,7 @@ class OpenAIBackend:
     def _call(self, system: str, user: str, max_tokens: int) -> str:
         if not self.model:
             raise BackendError(f"{self.label}: set [{self.name}] model in config.toml")
-        key = self._key or os.environ.get(self.api_key_env)
+        key = (self._key or os.environ.get(self.api_key_env) or "").strip()
         if not key:
             raise BackendError(f"{self.label}: {self.api_key_env} is not set. "
                                f"Put {self.api_key_env}=... in {env_file_path()}")
@@ -51,6 +52,8 @@ class OpenAIBackend:
         }
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
+        if not self.base_url.startswith(("https://", "http://")):
+            raise BackendError(f"{self.label}: [{self.name}] base_url must start with https://")
         req = urllib.request.Request(
             f"{self.base_url}/chat/completions",
             data=json.dumps(body).encode("utf-8"),
@@ -63,7 +66,7 @@ class OpenAIBackend:
         except urllib.error.HTTPError as e:
             detail = ""
             try:
-                detail = json.loads(e.read().decode("utf-8")).get("error", {}).get("message", "")
+                detail = str(json.loads(e.read().decode("utf-8"))["error"]["message"] or "")
             except Exception:
                 pass
             if e.code == 400 and "reasoning_effort" in body and "reasoning_effort" in detail:
@@ -73,8 +76,11 @@ class OpenAIBackend:
                 self.reasoning_effort = ""
                 return self._call(system, user, max_tokens)
             raise BackendError(f"{self.label}: HTTP {e.code} {detail}".strip()) from e
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (OSError, http.client.HTTPException) as e:  # URLError, timeouts, dropped connections
             raise BackendError(f"{self.label}: network error ({e})") from e
+        except ValueError as e:  # not JSON. Without the details: they could hold the key.
+            raise BackendError(f"{self.label}: the reply can't be read; a proxy or a Wi-Fi login page "
+                               "may be in the way") from e
         try:
             choice = data["choices"][0]
             reason = choice.get("finish_reason")

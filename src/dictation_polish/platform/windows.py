@@ -5,10 +5,12 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import threading
+import time
 from ctypes import wintypes
-from typing import Any, Hashable
+from typing import Any, Callable, Hashable
 
-from .base import BasePlatform, Clipboard, autostart_command
+from .base import BasePlatform, Clipboard, HotkeyListener, autostart_command
 
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
@@ -49,7 +51,7 @@ class MONITORINFO(ctypes.Structure):
                 ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
 
 
-MONITOR_DEFAULTTONEAREST = 2
+MONITOR_DEFAULTTONULL = 0
 
 
 def _gdi32():
@@ -59,17 +61,45 @@ def _gdi32():
     return gdi32
 
 
+class PynputKeys:
+    """Ctrl+<key> through pynput."""
+
+    def __init__(self, key_delay: float):
+        from pynput.keyboard import Controller, Key
+
+        self._kb = Controller()
+        self._ctrl = Key.ctrl
+        self._delay = key_delay
+        self._lock = threading.Lock()
+
+    def combo(self, char: str) -> None:
+        with self._lock:
+            with self._kb.pressed(self._ctrl):
+                time.sleep(self._delay)
+                self._kb.press(char)
+                self._kb.release(char)
+                time.sleep(self._delay)
+            time.sleep(self._delay)
+
+
 class WindowsPlatform(BasePlatform):
     def __init__(self, clipboard: Clipboard, key_delay: float):
-        super().__init__(clipboard, key_delay)
+        super().__init__(clipboard, PynputKeys(key_delay))
         self._u = _user32()
 
     def foreground_window(self) -> Hashable:
         return self._u.GetForegroundWindow()
 
+    def _held(self) -> set[str]:
+        return {name for name, vk in (("shift", VK_SHIFT), ("ctrl", VK_CONTROL), ("alt", VK_MENU),
+                                      ("cmd", VK_LWIN), ("cmd", VK_RWIN))
+                if self._u.GetAsyncKeyState(vk) & 0x8000}
+
     def modifiers_down(self) -> bool:
-        return any(self._u.GetAsyncKeyState(vk) & 0x8000
-                   for vk in (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN))
+        return bool(self._held())
+
+    def make_hotkey(self, spec: str, callback: Callable[[], None]) -> HotkeyListener:
+        return HotkeyListener(spec, callback, self._held)
 
     def mouse_down(self) -> bool:  # type: ignore[override]
         # 0x8000: down now; 0x0001: pressed since the last call, so a quick click isn't missed.
@@ -93,7 +123,7 @@ class WindowsPlatform(BasePlatform):
 
     def monitor_area(self, x: int, y: int) -> tuple[int, int, int, int] | None:
         """The work area (without the taskbar) of the monitor under a point."""
-        hmon = self._u.MonitorFromPoint(wintypes.POINT(x, y), MONITOR_DEFAULTTONEAREST)
+        hmon = self._u.MonitorFromPoint(wintypes.POINT(x, y), MONITOR_DEFAULTTONULL)
         info = MONITORINFO()
         info.cbSize = ctypes.sizeof(MONITORINFO)
         if not hmon or not self._u.GetMonitorInfoW(hmon, ctypes.byref(info)):

@@ -59,7 +59,7 @@ class LinuxX11Platform(BasePlatform):
 
         self._display = display.Display()
         self._lock = threading.Lock()  # Xlib displays aren't thread-safe
-        super().__init__(clipboard, key_delay, keys=XTestKeys(self._display, self._lock, key_delay))
+        super().__init__(clipboard, XTestKeys(self._display, self._lock, key_delay))
         self._root = self._display.screen().root
         self._active_atom = self._display.intern_atom("_NET_ACTIVE_WINDOW")
         codes: set[int] = set()

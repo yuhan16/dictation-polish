@@ -235,3 +235,43 @@ def test_crlf_draft_is_normalized():
     r = run(p, b)
     assert b.calls == ["line one\num line two"]
     assert r.outcome is Outcome.PASTED
+
+
+@pytest.mark.parametrize("picked, polished, after", [
+    ("um first line\n", "First line.", "First line.\nsecond line"),  # triple-click takes the line break too
+    ("um first line\nsecond ", "First, second.", "First, second. line"),
+])
+def test_selection_keeps_its_outer_whitespace(picked, polished, after):
+    p = FakePlatform("um first line\nsecond line", selection=(0, len(picked)))
+    r = run(p, FakeBackend(polished))
+    assert r.outcome is Outcome.PASTED
+    assert p.text == after
+
+
+def test_clean_selection_with_line_break_is_already_clean():
+    p = FakePlatform("first line\nsecond line", selection=(0, 11))
+    r = run(p, FakeBackend("first line"))
+    assert r.outcome is Outcome.UNCHANGED
+    assert p.paste_count == 0
+
+
+def test_failed_clipboard_read_is_not_an_empty_selection():
+    """Another program can hold the clipboard for a moment: reading gives None."""
+    class Flaky(FakePlatform):
+        fail = 0
+
+        def send_copy(self):
+            super().send_copy()
+            self.fail = 2
+
+        def clipboard_get_text(self):
+            if self.fail:
+                self.fail -= 1
+                return None
+            return super().clipboard_get_text()
+
+    p = Flaky("Intro. um so do X. Outro.", selection=(7, 18))
+    r = run(p, FakeBackend("Do X."))
+    assert (r.outcome, r.mode) == (Outcome.PASTED, Mode.SELECTION)
+    assert p.text == "Intro. Do X. Outro."
+    assert "select_all" not in p.log

@@ -39,13 +39,20 @@ def test_key_is_saved_privately_and_other_lines_stay(cfg, isolated_config_dir):
     os.environ.pop("OTHER", None)
 
 
-def test_environment_key_wins_and_is_left_alone(cfg, monkeypatch):
+def test_key_exported_in_a_shell_can_also_be_saved(cfg, monkeypatch):
+    """The app started at login doesn't see shell exports, so it needs the saved one."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-from-the-system")
-    assert settings.key_info(cfg, "openai").source == "environment"
-    with pytest.raises(SettingsError, match="system environment"):
-        settings.set_key(cfg, "openai", "sk-other")
+    info = settings.key_info(cfg, "openai")
+    assert (info.source, info.saved) == ("environment", False)
     with pytest.raises(SettingsError, match="system environment"):
         settings.remove_key(cfg, "openai")
+    settings.set_key(cfg, "openai", "sk-saved")
+    info = settings.key_info(cfg, "openai")
+    assert (info.source, info.saved) == ("environment", True)
+    assert os.environ["OPENAI_API_KEY"] == "sk-from-the-system"
+    assert "OPENAI_API_KEY=sk-saved" in config.env_file_path().read_text("utf-8")
+    settings.remove_key(cfg, "openai")
+    assert not settings.key_info(cfg, "openai").saved
 
 
 def test_saved_keys_are_not_passed_to_child_processes(cfg, monkeypatch):
@@ -103,11 +110,24 @@ def test_choosing_a_model_works_on_an_old_config(tmp_path):
     assert cfg.backend_model("openai") == "gpt-6.2-sol"
 
 
+def test_model_set_by_hand_stays_listed(cfg):
+    config.update_config_file(cfg.path, "deepseek", "model", "deepseek-v4-pro")
+    settings.set_model(config.load(), "deepseek", "deepseek-flash")
+    settings.set_model(config.load(), "deepseek", "deepseek-v4-pro")
+    settings.set_model(config.load(), "deepseek", "deepseek-flash")
+    assert [m.name for m in settings.models(config.load(), "deepseek")] == ["deepseek-flash", "deepseek-v4-pro"]
+
+
 def test_hotkey(cfg):
     settings.set_hotkey(cfg, "Ctrl + Shift + F9")
     assert config.load().hotkey == "<ctrl>+<shift>+<f9>"
     assert settings.pretty_hotkey(config.load().hotkey) == "Ctrl+Shift+F9"
-    for bad in ("", "j", "Shift+A", "Ctrl+", "Ctrl+A+B"):
+    settings.set_hotkey(cfg, "ctrl+alt+PageUp")
+    assert cfg.hotkey == "<ctrl>+<alt>+<page_up>" and settings.pretty_hotkey(cfg.hotkey) == "Ctrl+Alt+PageUp"
+    settings.set_hotkey(cfg, "Ctrl+Alt+Escape")
+    assert cfg.hotkey == "<ctrl>+<alt>+<esc>"
+    assert settings.pretty_hotkey("<f9>") == "<f9>"  # a bad one from config.toml must not break the page
+    for bad in ("", "j", "Shift+A", "Ctrl+", "Ctrl+A+B", "Ctrl+Alt+Banana", "Ctrl+Alt+é", "Ctrl+Shift+1"):
         with pytest.raises(SettingsError):
             settings.set_hotkey(cfg, bad)
 
@@ -191,7 +211,7 @@ def test_cli_models(cfg, monkeypatch, capsys):
     ("openai", ["--model", "deepseek-flash"], ("deepseek", "deepseek-flash")),
     ("deepseek", ["--model", "deepseek-v4-pro"], ("deepseek", "deepseek-v4-pro")),  # not listed
     ("deepseek", ["--backend", "openai", "--model", "deepseek-flash"], ("openai", "deepseek-flash")),
-    ("codex-cli", ["--model", "gpt-6.2-sol"], ("codex-cli", "gpt-6.2-sol")),
+    ("dummy", ["--model", "gpt-6.2-sol"], ("dummy", "gpt-6.2-sol")),
 ])
 def test_polish_model_option_selects_the_provider(cfg, monkeypatch, capsys, active, args, used):
     from dictation_polish import backends
@@ -211,7 +231,27 @@ def test_polish_model_option_selects_the_provider(cfg, monkeypatch, capsys, acti
     assert config.load().backend == active  # only for this one call
 
 
-def test_window_draws_every_section(cfg, monkeypatch):
+@pytest.mark.parametrize("encoding", ["utf-8", "gbk"])
+def test_polish_reads_piped_bytes(cfg, monkeypatch, encoding):
+    """Windows pipes may use the system code page: answer in the same one."""
+    config.update_config_file(cfg.path, None, "backend", "dummy")
+    config.update_config_file(cfg.path, "dummy", "delay_s", 0)
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("嗯，这样不对".encode(encoding)), encoding=encoding))
+    monkeypatch.setattr(sys, "stdout", out)
+    assert cli.main(["polish"]) == 0
+    assert out.buffer.getvalue().decode(encoding).strip() == "这样不对"
+
+
+def test_unreadable_env_file_is_explained(isolated_config_dir, capsys):
+    isolated_config_dir.mkdir(parents=True)
+    (isolated_config_dir / ".env").write_text("OPENAI_API_KEY=x", encoding="utf-16")
+    assert cli.main(["config"]) == 1
+    assert "not UTF-8" in capsys.readouterr().err
+
+
+@pytest.fixture
+def window(cfg, monkeypatch):
     import tkinter as tk
     from dictation_polish.ui import settings_window, tk_ui
 
@@ -219,20 +259,45 @@ def test_window_draws_every_section(cfg, monkeypatch):
         app = tk_ui.TkApp()
     except tk.TclError:
         pytest.skip("no display")
-    try:
-        monkeypatch.setattr(settings, "start_at_login", lambda: False)
-        w = settings_window.SettingsWindow(app)
-        for has_key in (False, True):
-            if has_key:
-                settings.set_key(w.cfg, "openai", "sk-window-test-1234")
-            for section in settings_window.SECTIONS:
-                w.go(section)
-                app.root.update()
-                assert len(w.body.winfo_children()) > 2
-        w.go("Models")
-        w.change("model-openai", lambda: (settings.set_model(w.cfg, "openai", "gpt-6.3-astra"), "")[1])
-        assert config.load().backend_model() == "gpt-6.3-astra"
-    finally:
-        app.destroy()
-        tk_ui._photos.clear()
-        tk_ui._family_cache.clear()
+    monkeypatch.setattr(settings, "start_at_login", lambda: False)
+    yield settings_window.SettingsWindow(app)
+    app.destroy()
+    tk_ui._photos.clear()
+    tk_ui._family_cache.clear()
+
+
+def _entries(widget):
+    import tkinter as tk
+
+    found = [widget] if isinstance(widget, tk.Entry) else []
+    return found + [e for c in widget.winfo_children() for e in _entries(c)]
+
+
+def test_window_keeps_the_other_key_while_one_is_tested(window, monkeypatch):
+    from fakes import wait_until
+
+    monkeypatch.setattr(settings, "check", lambda *a, **k: Check("Bad API key", "the key was rejected"))
+    for entry, key in zip(_entries(window.body), ("sk-one", "sk-two"), strict=True):
+        entry.insert(0, key)
+    window.save_key("openai", "sk-one")
+    assert [e.get() for e in _entries(window.body)] == ["sk-two"]  # OpenAI shows "Testing…"
+    assert wait_until(lambda: window.app.root.update() or not window.busy)
+    assert [e.get() for e in _entries(window.body)] == ["sk-one", "sk-two"]
+    window.store_key("openai", "sk-one")
+    assert [e.get() for e in _entries(window.body)] == ["sk-two"]
+
+
+def test_window_draws_every_section(window):
+    from dictation_polish.ui import settings_window
+
+    w = window
+    for has_key in (False, True):
+        if has_key:
+            settings.set_key(w.cfg, "openai", "sk-window-test-1234")
+        for section in settings_window.SECTIONS:
+            w.go(section)
+            w.app.root.update()
+            assert len(w.body.winfo_children()) > 2
+    w.go("Models")
+    w.change("model-openai", lambda: (settings.set_model(w.cfg, "openai", "gpt-6.3-astra"), "")[1])
+    assert config.load().backend_model() == "gpt-6.3-astra"

@@ -5,7 +5,7 @@ description = "一键润色任意文本框里的听写文本（Windows / macOS /
 readme = "README.md"
 requires-python = ">=3.11"   # tomllib
 dependencies = [
-  "pynput>=1.7",
+  "pynput>=1.7; sys_platform != 'darwin'",
   "python-xlib; sys_platform == 'linux'",
   "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
   "pyobjc-framework-Quartz; sys_platform == 'darwin'",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import os
-import shutil
 import sys
 import threading
 import time
@@ -35,11 +34,7 @@ def _check_imports(r: Report) -> None:
     v = sys.version_info
     r.add(OK if v >= (3, 11) else FAIL, "Python", f"{v.major}.{v.minor}.{v.micro}",
           "Python 3.11 or newer is required")
-    mods = ["pynput"]
-    if sys.platform == "darwin":
-        mods += ["AppKit", "Quartz"]
-    else:
-        mods.append("tkinter")
+    mods = ["AppKit", "Quartz"] if sys.platform == "darwin" else ["pynput", "tkinter"]
     if sys.platform.startswith("linux"):
         mods.append("Xlib")
     for mod in mods:
@@ -67,11 +62,6 @@ def _check_config(r: Report) -> cfgmod.Config | None:
               f"set [{name}] model in config.toml")
         r.add(OK if os.environ.get(env) else FAIL, "API key", f"{env} " + ("is set" if os.environ.get(env) else "is not set"),
               f"set {env}, or put {env}=... in {cfgmod.env_file_path()}")
-    elif name in ("codex-cli", "claude-cli"):
-        cmd = section.get("command")
-        found = shutil.which(cmd or "")
-        r.add(OK if found else FAIL, f"{name} command", found or f"{cmd} not found",
-              f"install it, or set [{cfgmod.BACKEND_SECTIONS[name]}] command to its full path")
     r.add(OK, "backend", f"{name} {cfg.backend_model() or ''}".strip())
     return cfg
 

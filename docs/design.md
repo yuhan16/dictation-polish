@@ -44,7 +44,7 @@
 
 ```
             ┌──────────────┐     ┌──────────────┐
- 热键  ───►│              │     │   backends   │  openai / deepseek（正式）；codex-cli / claude-cli / dummy（仅测试）
+ 热键  ───►│              │     │   backends   │  openai / deepseek；dummy（仅测试）
  按钮  ───►│  controller  │────►│ polish(text, │
             │ （润色流程）  │     │  cancel)     │
             │              │     └──────────────┘
@@ -69,7 +69,7 @@
 
 - UI 事件循环运行在主线程（macOS 必须如此，其他系统也是好习惯）。
 - 热键监听（`pynput`）运行在自己的线程上，只负责给 controller 发事件。
-- 每次润色流程运行在一个工作线程上。模型调用可以通过 `threading.Event` 取消。网络调用有超时，CLI 后端会杀掉子进程（连同它启动的子进程）。
+- 每次润色流程运行在一个工作线程上。模型调用可以通过 `threading.Event` 取消。网络调用有超时。
 - 必须在 UI 线程上执行的剪贴板操作（Tk 剪贴板）通过 `call_in_main(fn)` 辅助函数完成，它会阻塞工作线程直到完成。
 - 同一时间只有一个流程。忙碌时再次触发即为取消。
 
@@ -136,9 +136,9 @@ class Platform(Protocol):
 热键在 Windows 和 Linux 上用 `pynput` 监听，在 macOS 上用 Carbon 的 `RegisterEventHotKey`。剪贴板文本在 Windows/Linux 上用 Tk 的剪贴板，在 macOS 上用 `NSPasteboard`。
 
 实现说明：
-- **macOS 不用 pynput**（2026-12-19）：它的监听器在后台线程读取键盘布局（`TISGetInputSourceProperty`），在运行 AppKit 事件循环的进程里可能崩溃。`RegisterEventHotKey` 不需要「输入监控」权限，还会拦住按键（否则 Cmd+Option+J 会在 Chrome 里打开控制台）。按键用 Quartz 事件发送，按美式键盘的键位编号。
+- **macOS 不用 pynput**（2026-12-19）：它的监听器在后台线程读取键盘布局（`TISGetInputSourceProperty`），在运行 AppKit 事件循环的进程里可能崩溃。`RegisterEventHotKey` 不需要「输入监控」权限，还会拦住按键（否则 Cmd+Option+J 会在 Chrome 里打开控制台）。按键用 Quartz 事件发送。键位编号对应键盘上的位置，所以每次发送前在主线程读取当前键盘布局（`UCKeyTranslate`）：按美式键位发送的话，法语键盘上的 Cmd+A 会变成 Cmd+Q，退出前台应用。读取失败时退回美式键位。
 - **模拟按键**：Windows 用 `pynput`，macOS 用 Quartz。Linux 直接用 python-xlib 的 XTest 扩展，按键盘自己的 keycode 发送。原因：pynput 的 X11 控制器发送按键时会改写键盘映射，GTK4 应用（如 gnome-text-editor）会丢弃这些事件；直接 XTest 在 Tk、GTK3、GTK4 中都能用（已在开发机上验证）。
-- **热键匹配**：不用 `pynput.GlobalHotKeys`。它按字符匹配，而按住修饰键时字符会变：Windows 上 Ctrl+J 报告为 `'\n'`，macOS 上 Option+J 报告为 `'∆'`。我们自己的 `HotkeyListener` 用虚拟键码识别字母和数字，并要求按下的修饰键集合与配置完全一致（多按 Shift 不会触发）。
+- **热键匹配**：不用 `pynput.GlobalHotKeys`。它按字符匹配，而按住修饰键时字符会变：例如 Windows 上 Ctrl+J 报告为 `'\n'`。我们自己的 `HotkeyListener` 用虚拟键码识别字母和数字，并要求按下的修饰键集合与配置完全一致（多按 Shift 不会触发）。按住热键时系统会重复发送按键，只有第一次算触发，否则会取消刚开始的润色。在 Windows 上，触发前还会用 `GetAsyncKeyState` 核对修饰键：在 Ctrl+Alt+Del 或锁屏界面松开的键，监听器收不到。
 - **修饰键检测**：每个系统直接查询物理按键状态（Linux：`XQueryKeymap`；Windows：`GetAsyncKeyState`；macOS：`CGEventSourceFlagsState`）。
 
 ### 6.2 各系统说明
@@ -187,7 +187,7 @@ class Platform(Protocol):
 - 一个窗口，左侧是分区（参考 Notion）：API keys、Models、General。以后新增设置只需要加一个分区。
 - 三个系统共用一份 Tk 代码，以独立进程运行（`dictation-polish settings`）。macOS 只有悬浮按钮必须用 AppKit（点击时不能抢焦点），普通窗口没有这个限制；放在独立进程里，Tk 就不会和 AppKit 的事件循环冲突。
 - 窗口、命令行和右键菜单都只通过 `settings.py` 修改设置，所以行为一致。每次修改后通过本地 socket 发送 `reload`，正在运行的程序立即重新读取配置、`.env` 和热键。
-- API key：先测试再保存，测试失败不覆盖原来的 key（可以选「Save anyway」）；只显示最后四位；没有 key 时显示「No key」和输入框。key 来自系统环境变量时只能测试，不能修改，因为环境变量优先。当前服务商没有 key 时，保存另一家的 key 会自动切换过去。
+- API key：先测试再保存，测试失败不覆盖原来的 key（可以选「Save anyway」）；只显示最后四位；没有 key 时显示「No key」和输入框。系统环境变量里的同名 key 优先，但仍然可以另存一个：只在终端里 export 的变量，登录时自启动的程序读不到。当前服务商没有 key 时，保存另一家的 key 会自动切换过去。
 - 模型：内置模型（gpt-6.2-sol、gpt-6.3-astra、deepseek-flash）只能隐藏，添加的模型可以删除；正在使用的不能隐藏或删除。列表存在 `config.toml` 各服务商部分的 `extra_models` 和 `hidden_models`。添加前用一次很小的请求测试；不接受 `reasoning_effort` 的旧模型会自动去掉这个参数重试。
 - 开关和模型选择立即生效，只有 API key、热键和添加模型需要按按钮。
 - 还没有任何 key 时，程序启动后自动打开这个窗口；右键菜单里没有 key 的服务商显示「Add API key…」。
@@ -210,13 +210,11 @@ class Backend(Protocol):
 | 后端 | 方式 | 优点 | 缺点 |
 |---|---|---|---|
 | `openai`（默认） | 一次 OpenAI Chat Completions 请求，默认 `gpt-6.2-sol`，`reasoning_effort = "low"` | 快（实测中位数约 2 秒）；API 稳定 | 需要 API key，按用量计费（几百个 token 的费用很小） |
-| `deepseek` | 与 `openai` 相同的请求，默认 `deepseek-flash`，`reasoning_effort = "none"` | 便宜；同一套代码 | 需要 API key；速度和质量还没有实测 |
-| `codex-cli`（仅测试） | `codex exec`，使用 ChatGPT 登录：只读沙箱、临时工作目录、低推理强度、草稿通过 stdin 传入、移除 API key 环境变量 | 不额外花钱 | 每次调用都要启动 agent：慢 |
-| `claude-cli`（仅测试） | `claude -p`，使用 Claude 登录，小模型，禁用工具，提示通过 stdin 传入，移除 API key 环境变量 | 不额外花钱 | 同样有启动开销 |
+| `deepseek` | 与 `openai` 相同的请求，默认 `deepseek-flash`，`reasoning_effort = "none"` | 便宜；同一套代码；更快（2026-12-19 实测中位数约 0.5 秒） | 需要 API key；质量还没有系统比较 |
 | `dummy`（仅测试） | 不调用模型，只删掉几个口头禅，延迟约 1 秒 | 离线试用 UI 和流程 | 不是真的润色 |
 
 实现说明：
-- **正式使用的是 `openai` 和 `deepseek`**（后者 2026-12-19 加入）。 我没有 Anthropic API key，所以最初设计的 `anthropic` 后端（以及 `anthropic` SDK 依赖）已删除。`codex-cli` 和 `claude-cli` 暂时保留，只用于测试对比（`polish --backend`、`bench`），不出现在按钮菜单里；以后确认不需要就删掉。`dummy` 用于离线测试界面。
+- **正式使用的是 `openai` 和 `deepseek`**（后者 2026-12-19 加入）。 我没有 Anthropic API key，所以最初设计的 `anthropic` 后端（以及 `anthropic` SDK 依赖）已删除。最初用于对比的 `codex-cli` 和 `claude-cli`（运行命令行工具，使用订阅登录）已于 2026-12-19 删除：只使用 API。旧配置文件里的 `[codex_cli]` 和 `[claude_cli]` 会被忽略。`dummy` 用于离线测试界面。
 - 不发送 temperature，输出风格完全由 `polish.md` 控制。
 - **openai** 用标准库 `urllib` 调用 Chat Completions（`/v1/chat/completions`，`max_completion_tokens`，不设 temperature）。`base_url` 可配置。`reasoning_effort` 非空时才发送（gpt-5 及以后的推理模型需要它来保持速度；gpt-4.1 等旧模型不接受）。
   - 默认模型的选择（2026-12-12，`samples/` 中 7 条样本，均为 low）：
@@ -229,14 +227,10 @@ class Backend(Protocol):
   - **推理强度**：gpt-6.2-sol 最低只支持 `low`（`none`、`minimal` 返回 400）。`medium` 慢约 0.3 秒，而且改写更多（调换句子顺序、删掉「帮我看一下登录页面」、加上原文没有的「现在」「Next」）。润色是轻任务，多推理只会让模型更想「改进」原话，所以用 `low`。
   - 已知的小问题：模型有时会给路径和标识符加反引号（Markdown 行内代码；gpt-6.1-terra 不加）。gpt-5.6-luna 偶尔会丢掉「not sure about that one」这类补充语气，gpt-6.2-sol 在测试中没有出现。
 - **deepseek** 是 `OpenAIBackend` 的子类，只有地址、key 名称和长度参数不同（`max_tokens`，不是 `max_completion_tokens`）。它默认开启思考且强度为 high，所以默认发送 `reasoning_effort = "none"` 关闭思考。两个后端都把 `stop` 以外的 `finish_reason` 当作错误，因为结果可能不完整。
-- **codex-cli** 参数：`codex exec --skip-git-repo-check --ephemeral --sandbox read-only --color never -C <临时目录> -c model_reasoning_effort="low" -o <输出文件> -`。结果从 `-o` 文件读取，避免解析 agent 日志。
-- **claude-cli** 参数：`claude -p --model haiku --tools "" --system-prompt <polish.md> --no-session-persistence --strict-mcp-config --disable-slash-commands --output-format text`，在临时目录中运行。不能用 `--bare`：它只接受 API key，不读取订阅登录。还会移除 `CLAUDECODE` 环境变量，以免在 Claude Code 会话里运行时子进程行为异常。
 
 Key 从 `OPENAI_API_KEY` 读取，或从配置中指定名称的环境变量读取。Key 永远不写入配置文件或日志。
 
 实现说明：程序通常在登录时自启动，拿不到 shell 里 export 的变量，所以启动时还会读取配置文件夹中的 `.env`（macOS 上还会读取 `~/.config/dictation-polish/.env`；`KEY=value` 格式，权限应为 600）。已经存在的环境变量优先，不会被 `.env` 覆盖。
-
-订阅登录只通过各自的 CLI 使用。绝不提取 CLI 的 token 去直接调用 API。
 
 ### 8.3 请求
 
@@ -277,14 +271,14 @@ Key 从 `OPENAI_API_KEY` 读取，或从配置中指定名称的环境变量读�
 
 ### 术语表
 
-配置文件夹中可选的 `glossary.txt`：每行一个术语，也可以写 `听错的词 -> 正确的词`，用于经常被听错的词（`clawed -> Claude`、`pie test -> pytest`）。`#` 之后是注释。它作为「优先使用的术语」列表加入 system prompt。每次润色都会重新读取，修改后立即生效。
+配置文件夹中可选的 `glossary.txt`：每行一个术语，也可以写 `听错的词 -> 正确的词`，用于经常被听错的词（`clawed -> Claude`、`pie test -> pytest`）。行首或空格后的 `#` 之后是注释（`C#` 里的 `#` 不是）。它作为「优先使用的术语」列表加入 system prompt。每次润色都会重新读取，修改后立即生效。
 
 ## 10. 配置
 
 配置文件夹中的 `config.toml`：`%APPDATA%\dictation-polish\`（Windows）、`~/Library/Application Support/dictation-polish/`（macOS）、`~/.config/dictation-polish/`（Linux）。首次运行时用默认值创建。环境变量 `DICTATION_POLISH_HOME` 可以覆盖配置文件夹（测试和便携使用）。
 
 ```toml
-backend = "openai"               # openai | deepseek；仅供测试：codex-cli | claude-cli | dummy
+backend = "openai"               # openai | deepseek；dummy 仅供测试，不请求模型
 hotkey = "<ctrl>+<alt>+j"        # macOS 默认 "<cmd>+<alt>+j"
 max_chars = 8000
 timeout_s = 30
@@ -300,17 +294,6 @@ model = "deepseek-flash"         # 或 deepseek-v4-pro
 reasoning_effort = "none"        # none = 关闭思考，最快；可选 low | high | max
 api_key_env = "DEEPSEEK_API_KEY"
 base_url = "https://api.deepseek.com"
-
-# 以下两个后端仅供测试对比（dictation-polish polish --backend / bench）
-
-[codex_cli]
-command = "codex"
-model = ""                       # 空 = codex 默认模型
-reasoning_effort = "low"
-
-[claude_cli]
-command = "claude"
-model = "haiku"
 
 [ui]
 show_button = true
@@ -328,7 +311,7 @@ level = "info"
 include_text = false             # 除非开启，否则日志里不写草稿和结果文本
 ```
 
-实现说明：从菜单切换模型、拖动按钮时，程序只改写 `config.toml` 中对应的那一行（`config.set_toml_value`），保留注释和其他内容；写入前会验证新文件能被正确解析。
+实现说明：从菜单切换模型、拖动按钮时，程序只改写 `config.toml` 中对应的那一行（`config.set_toml_value`；跨多行的列表会整体替换），保留注释和其他内容；写入前会验证新文件能被正确解析。`config.toml` 是符号链接时保留链接。所有默认值只写在一处：`config.py` 里的默认配置文件内容。
 
 ## 11. 命令行
 
@@ -337,7 +320,7 @@ dictation-polish run            # 在后台启动（默认命令）；单实例�
 dictation-polish stop           # 停止正在运行的实例
 dictation-polish show | hide    # 悬浮按钮的显示/隐藏
 dictation-polish trigger        # 立即润色，等同于按热键（可绑定到桌面快捷键）
-dictation-polish polish         # stdin → stdout，无 UI（用于测试规则和后端）；--backend、--model 临时覆盖
+dictation-polish polish         # stdin → stdout，无 UI（用于测试规则和后端）；--backend、--model 临时覆盖。输入按 UTF-8 读取，不是 UTF-8 时按系统编码，并用同样的编码输出
 dictation-polish bench DIR      # 后端的延迟/质量对比
 dictation-polish doctor         # 环境检查，见 12 节；--no-call、--interactive
 dictation-polish autostart on|off
@@ -356,7 +339,7 @@ dictation-polish config         # 当前设置的摘要；--all 打印全部生�
 
 **`doctor`** 运行并打印每项的通过/失败，以及失败时的提示：
 - Python 版本和所需的包
-- 配置文件可读；后端已配置；配置文件夹中有没有 `.env`；API key 环境变量存在（从不打印值）；测试后端的命令（`codex` / `claude`）能找到
+- 配置文件可读；后端已配置；配置文件夹中有没有 `.env`；API key 环境变量存在（从不打印值）
 - 一次测试润色调用及其耗时（`--no-call` 跳过）
 - 热键可以注册
 - macOS：辅助功能权限已授予（附带在系统设置中授权的路径）。剪贴板、端到端和按钮自检在 macOS 上还没有，用手动清单代替
@@ -376,7 +359,7 @@ dictation-polish config         # 当前设置的摘要；--all 打印全部生�
 - 流程场景：选区模式；整框模式；空文本框；草稿过长；窗口切换 → 结果窗口；文字被编辑 → 结果窗口；选区丢失 → 结果窗口；润色期间取消；后端错误；可疑输出；所有路径中剪贴板都被恢复；润色期间用户复制的内容不会被覆盖。
 - 构造提示词和清理输出，包括 `polish.md` 中的示例。
 - 配置默认值、加载和单行改写。
-- 后端：用假的 `codex` / `claude` 可执行文件测试参数、环境变量清理、取消时杀进程；用假的 HTTP 响应测试 OpenAI 请求的内容（模型、推理强度、不发送 temperature）。
+- 后端：用假的 HTTP 响应测试请求的内容（模型、推理强度、不发送 temperature），以及断线、登录页等异常回复。
 - 热键解析和匹配。
 
 **手动检查清单**（`docs/manual-test.md`），每个系统都在 Codex、浏览器中的 ChatGPT 和 Claude 桌面应用里测试：
@@ -411,7 +394,7 @@ dictation-polish/
     prompt/polish.md
     prompt/build.py
     prompt/sanitize.py
-    backends/{__init__,base,errors,openai,cli,dummy}.py
+    backends/{__init__,base,errors,openai,dummy}.py
     platform/{__init__,base,windows,macos,linux_x11}.py
     ui/{__init__,theme,icons,tk_ui,macos_ui,settings_window}.py
   tests/
@@ -431,7 +414,7 @@ dictation-polish/
 [project]
 requires-python = ">=3.11"     # tomllib
 dependencies = [
-  "pynput>=1.7",
+  "pynput>=1.7; sys_platform != 'darwin'",
   "python-xlib; sys_platform == 'linux'",
   "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
   "pyobjc-framework-Quartz; sys_platform == 'darwin'",
@@ -474,7 +457,6 @@ dictation-polishw = "dictation_polish.cli:main"
 | 决定 | 默认值 | 何时重新考虑 |
 |---|---|---|
 | 默认后端 | `openai` + `gpt-6.2-sol` + `low`（实测质量最好，速度在目标内） | 在更多真实听写上跑完 `bench` 之后 |
-| 保留 `codex-cli` / `claude-cli` | 保留，仅测试用 | 确认不再需要对比时删除 |
 | 热键 | Ctrl+Alt+J / Cmd+Option+J | 与某个应用冲突时 |
 | 长草稿的格式 | 列表；说话人说了目标或主题时才有开头句 | 如果我觉得列表没用；可加 `style = clean` 设置关闭 |
 | Windows 热键用 `pynput` 还是 `RegisterHotKey` | `pynput` | 如果热键漏到应用里并触发了什么 |

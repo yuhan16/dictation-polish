@@ -10,7 +10,8 @@ from . import config
 
 
 def spawn(*args: str) -> subprocess.Popen:
-    argv = [sys.executable, "-m", "dictation_polish", *args]
+    # -P: without it Python would first import from the current folder, whatever is in there.
+    argv = [sys.executable, "-P", "-m", "dictation_polish", *args]
     kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                     "env": config.child_env()}
     if sys.platform == "win32":

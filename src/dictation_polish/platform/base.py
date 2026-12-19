@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import math
 import sys
-import threading
 import time
 from typing import Any, Callable, Hashable, Protocol
 
@@ -17,37 +16,12 @@ class Clipboard(Protocol):
     def set_text(self, text: str) -> None: ...
 
 
-class KeySender:
-    """Sends Copy / SelectAll / Paste with pynput (Ctrl on Windows, Cmd on macOS).
-
-    Linux uses its own XTest sender: pynput's X11 controller remaps keycodes in a
-    way GTK4 apps ignore.
-    """
-
-    def __init__(self, key_delay: float):
-        from pynput.keyboard import Controller, Key
-
-        self._kb = Controller()
-        self._mod = Key.cmd if sys.platform == "darwin" else Key.ctrl
-        self._delay = key_delay
-        self._lock = threading.Lock()
-
-    def combo(self, char: str) -> None:
-        with self._lock:
-            with self._kb.pressed(self._mod):
-                time.sleep(self._delay)
-                self._kb.press(char)
-                self._kb.release(char)
-                time.sleep(self._delay)
-            time.sleep(self._delay)
-
-
 class BasePlatform:
-    """Implements the cycle's ``Platform`` from a clipboard, a KeySender and two OS hooks."""
+    """Implements the cycle's ``Platform`` from a clipboard, a key sender and two OS hooks."""
 
-    def __init__(self, clipboard: Clipboard, key_delay: float, keys: Any = None):
+    def __init__(self, clipboard: Clipboard, keys: Any):
         self.clipboard = clipboard
-        self.keys = keys or KeySender(key_delay)
+        self.keys = keys  # has combo(char): press Ctrl (Cmd on macOS) and that key
 
     def send_copy(self) -> None:
         self.keys.combo("c")
@@ -135,23 +109,28 @@ def autostart_command() -> list[str]:
         if exe:
             return [exe, "run", "--foreground"]
         pythonw = Path(sys.executable).with_name("pythonw.exe")
-        return [str(pythonw if pythonw.exists() else sys.executable), "-m", "dictation_polish", "run", "--foreground"]
+        return [str(pythonw if pythonw.exists() else sys.executable), "-P", "-m", "dictation_polish", "run", "--foreground"]
     exe = shutil.which("dictation-polish")
     if exe:
         return [exe, "run", "--foreground"]
-    return [sys.executable, "-m", "dictation_polish", "run", "--foreground"]
+    return [sys.executable, "-P", "-m", "dictation_polish", "run", "--foreground"]
 
 
 # --- global hotkey -----------------------------------------------------------
 
-_MAC_KEYCODES = {
-    0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c", 9: "v",
-    11: "b", 12: "q", 13: "w", 14: "e", 15: "r", 16: "y", 17: "t", 18: "1", 19: "2",
-    20: "3", 21: "4", 22: "6", 23: "5", 25: "9", 26: "7", 28: "8", 29: "0", 31: "o",
-    32: "u", 34: "i", 35: "p", 37: "l", 38: "j", 40: "k", 45: "n", 46: "m",
+MODIFIER_NAMES = {"ctrl", "alt", "shift", "cmd"}
+
+# Keys besides letters and digits that work on every OS, by pynput's names.
+NAMED_KEYS = {
+    "space", "enter", "tab", "esc", "backspace", "delete", "insert", "home", "end",
+    "page_up", "page_down", "up", "down", "left", "right", *(f"f{n}" for n in range(1, 13)),
 }
 
-MODIFIER_NAMES = {"ctrl", "alt", "shift", "cmd"}
+_ALIASES = {
+    "control": "ctrl", "option": "alt", "super": "cmd", "win": "cmd", "meta": "cmd", "command": "cmd",
+    "escape": "esc", "return": "enter", "del": "delete", "ins": "insert",
+    "pageup": "page_up", "pgup": "page_up", "pagedown": "page_down", "pgdn": "page_down",
+}
 
 
 def parse_hotkey(spec: str) -> tuple[frozenset[str], str]:
@@ -161,7 +140,7 @@ def parse_hotkey(spec: str) -> tuple[frozenset[str], str]:
     for part in spec.lower().split("+"):
         part = part.strip()
         name = part[1:-1] if part.startswith("<") and part.endswith(">") else part
-        name = {"control": "ctrl", "option": "alt", "super": "cmd", "win": "cmd", "meta": "cmd"}.get(name, name)
+        name = _ALIASES.get(name, name)
         if name in MODIFIER_NAMES:
             mods.add(name)
         elif main is None and name:
@@ -176,8 +155,8 @@ def parse_hotkey(spec: str) -> tuple[frozenset[str], str]:
 def key_identity(key: Any) -> str | None:
     """Name a pynput key independent of held modifiers: 'j', '5', 'f9', or 'ctrl'/'alt'/...
 
-    pynput's own ``char`` is unreliable here: Ctrl+J gives '\\n' on Windows and
-    Option+J gives '∆' on macOS, so letters and digits come from the key code.
+    pynput's own ``char`` is unreliable here: Ctrl+J gives '\\n' on Windows, so letters
+    and digits come from the key code.
     """
     from pynput.keyboard import Key, KeyCode
 
@@ -194,8 +173,6 @@ def key_identity(key: Any) -> str | None:
         if vk is not None:
             if sys.platform == "win32" and (0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A):
                 return chr(vk).lower()
-            if sys.platform == "darwin" and vk in _MAC_KEYCODES:
-                return _MAC_KEYCODES[vk]
             if sys.platform.startswith("linux") and 0x20 < vk < 0x7F:
                 return chr(vk).lower()  # X11 keysym of a Latin key
         if key.char:
@@ -207,16 +184,19 @@ def key_identity(key: Any) -> str | None:
 
 
 class HotkeyListener:
-    """Calls ``callback`` when exactly the configured modifiers plus the key are pressed.
+    """Calls ``callback`` when exactly the configured modifiers plus the key are pressed (pynput).
 
-    It also tracks which modifiers are held, as a fallback for
-    ``modifiers_down`` on systems without a direct query.
+    ``really_held`` asks the OS which modifiers are down. Windows needs it: keys released on
+    the lock or Ctrl+Alt+Del screen never reach us, and would count as held forever.
     """
 
-    def __init__(self, spec: str, callback: Callable[[], None]):
+    def __init__(self, spec: str, callback: Callable[[], None],
+                 really_held: Callable[[], set[str]] | None = None):
         self.mods, self.main = parse_hotkey(spec)
         self.callback = callback
+        self.really_held = really_held
         self.held: set[str] = set()
+        self._fired = False  # a held key repeats, and a second trigger would cancel the first
         self._listener = None
 
     def start(self) -> None:
@@ -234,8 +214,14 @@ class HotkeyListener:
         ident = key_identity(key)
         if ident in MODIFIER_NAMES:
             self.held.add(ident)
+            self._fired = False
             return
-        if ident == self.main and self.held == set(self.mods):
+        if ident != self.main or self._fired:
+            return
+        if self.really_held:
+            self.held &= self.really_held()
+        if self.held == self.mods:
+            self._fired = True
             try:
                 self.callback()
             except Exception:
@@ -245,3 +231,4 @@ class HotkeyListener:
         ident = key_identity(key)
         if ident in MODIFIER_NAMES:
             self.held.discard(ident)
+            self._fired = False

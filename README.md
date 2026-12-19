@@ -172,7 +172,7 @@ OPENAI_API_KEY=sk-...
 DEEPSEEK_API_KEY=sk-...
 ```
 
-系统环境变量里如果有同名的 key，会优先使用环境变量。
+系统环境变量里如果有同名的 key，会优先使用环境变量。只在终端里设置的变量，登录时自动启动的程序读不到，所以仍然建议保存 key。
 
 ### 术语表
 
@@ -223,10 +223,12 @@ uv run pytest
 
 这种方式与安装的版本共用同一个配置文件夹，而且同一时间只能运行其中一个。
 
-`polish --backend` 还支持 `claude-cli`、`codex-cli`（使用已登录的命令行工具）和 `dummy`（不联网，只删几个口头禅），仅用于测试。`bench` 用同一批文字比较不同后端的速度和结果，`样本文件夹` 里放若干 `.txt` 文件：
+`bench` 用同一批文字比较两种 API 的速度和结果，`样本文件夹` 里放若干 `.txt` 文件：
 
 ```bash
 uv run dictation-polish bench 样本文件夹 --backends openai,deepseek --runs 3
 ```
+
+在 `config.toml` 里设置 `backend = "dummy"` 可以离线测试界面：它不请求模型，只删掉几个口头禅。
 
 设计说明见 [docs/design.md](docs/design.md)，手动测试清单见 [docs/manual-test.md](docs/manual-test.md)。

@@ -39,6 +39,11 @@ dictation-polish doctor --interactive
 - [ ] `dictation-polish autostart on`，重启（或注销再登录）后按钮自动出现。
 - [ ] `dictation-polish hide` / `show` / `stop` 都生效；`stop` 后再 `run` 可以重新启动。
 - [ ] 右键菜单切换模型后，`config.toml` 中的 `backend` 和对应部分（`[openai]` 或 `[deepseek]`）的 `model` 被更新，注释保留。
+- [ ] 按住热键约一秒再松开，正常润色，不会显示「Cancelled」。
+- [ ] 选中一整行（三击，包括换行）后润色，下一行没有被接上来。
+- [ ] Windows：按 Ctrl+Alt+Del 再返回，或锁屏再解锁，然后输入字母 j，不会触发润色；热键仍然有效。
+- [ ] Windows：把按钮拖到外接显示器，拔掉显示器后运行 `dictation-polish show`（或重启程序），按钮回到主屏幕。
+- [ ] macOS：切换到法语（AZERTY）键盘布局，不选中文字点按钮，整个文本框被润色，前台应用没有退出。测试前先保存其他内容。
 - [ ] Windows：右键菜单是圆角自绘样式；点击其他应用或桌面时关闭；打开和关闭菜单后，文本框仍有焦点，可以直接打字。
 - [ ] 没有任何 key 时启动，设置窗口自动打开。粘贴错误的 key 会被拒绝；粘贴正确的 key 后，不重启就能润色。
 - [ ] 设置窗口：能用 Ctrl/Cmd+V 粘贴 key；文字清晰、没有被截断；改热键后新热键立即生效；开关「Start at login」后重新登录确认。

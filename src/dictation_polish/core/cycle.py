@@ -92,12 +92,16 @@ class PolishCycle:
     # -- helpers --------------------------------------------------------------
 
     def _wait_clipboard_change(self, marker: str, timeout: float) -> str | None:
-        """Poll until the clipboard no longer holds ``marker``. Returns the new text or None."""
+        """Poll until the clipboard no longer holds ``marker``. Returns the new text or None.
+
+        Reading can fail for a moment while another program uses the clipboard, so no text
+        is not an answer yet: taken for an empty selection, we would polish the whole box.
+        """
         deadline = time.monotonic() + timeout
         while True:
             current = self.p.clipboard_get_text()
-            if current != marker:
-                return current if current is not None else ""
+            if current is not None and current != marker:
+                return current
             if time.monotonic() >= deadline:
                 return None
             self.sleep(POLL_S)
@@ -177,11 +181,14 @@ class PolishCycle:
         except sanitize.EmptyResult as e:
             return done(Outcome.ERROR, draft=draft, mode=mode, message=str(e))
         result = checked.text
+        if result == draft.strip():
+            return done(Outcome.UNCHANGED, draft=draft, result=result, mode=mode)
         if checked.suspicious:
             return done(Outcome.SUSPICIOUS, draft=draft, result=result, mode=mode,
                         message=checked.suspicious)
-        if result == draft:
-            return done(Outcome.UNCHANGED, draft=draft, result=result, mode=mode)
+        if mode is Mode.SELECTION:  # keep the line break or space that separates it from the rest
+            start = len(draft) - len(draft.lstrip())
+            result = draft[:start] + result + draft[len(draft.rstrip()):]
 
         # CHECK: same window, same text. Anything the user copied meanwhile is
         # saved again so we restore that, not the older clipboard.

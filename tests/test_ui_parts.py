@@ -1,7 +1,10 @@
 """Display-free parts of the UI: the rounded shape and the popup menu's item list."""
 
+import pytest
+
 from dictation_polish.platform.base import rounded_rect_rows
 from dictation_polish.ui import tk_ui
+from fakes import wait_until
 
 
 def covered(rects, w, h):
@@ -127,7 +130,6 @@ def test_short_error_labels():
         "OpenAI: network error (<urlopen error [Errno -3] Temporary failure>)": "Offline",
         "OpenAI: HTTP 404 The model `gpt-x` does not exist": "Bad model",
         "OpenAI: set [openai] model in config.toml": "Bad model",
-        "command not found: claude": "Not installed",
         "OpenAI: unexpected response": "Failed",
     }
     for message, label in cases.items():
@@ -170,3 +172,35 @@ def test_menu_flips_and_stays_on_its_monitor():
     # Wider than the space to the left: clamped to the monitor's left margin.
     x, y = place_menu((400, 100), (60, 500, 100, 30), (0, 0, 1000, 800), gap=6, margin=8)
     assert x >= 8
+
+
+def test_button_returns_when_its_monitor_is_gone():
+    import tkinter as tk
+
+    try:
+        app = tk_ui.TkApp()
+    except tk.TclError:
+        pytest.skip("no display")
+    monitors = [(0, 0, 1000, 700), (-1000, 0, 1000, 700)]
+
+    def area(x, y):
+        return next((m for m in monitors if m[0] <= x < m[0] + m[2] and m[1] <= y < m[1] + m[3]), None)
+
+    def button(position):
+        b = tk_ui.FloatingButton(app, lambda: None, lambda m: None, lambda x, y: None, position,
+                                 lambda w: None, monitor_area=area)
+        app.root.update()
+        return b
+
+    try:
+        b = button((-500, 100))
+        assert (b.win.winfo_x(), b.win.winfo_y()) == (-500, 100)
+        del monitors[1]
+        b.show()  # `dictation-polish show` brings a lost button back
+        assert wait_until(lambda: app.root.update() or b.win.winfo_x() >= 0)
+        assert button((-500, 100)).win.winfo_x() >= 0
+        assert button((300, 100)).win.winfo_x() == 300
+    finally:
+        app.destroy()
+        tk_ui._photos.clear()
+        tk_ui._family_cache.clear()

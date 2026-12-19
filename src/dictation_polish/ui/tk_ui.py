@@ -270,7 +270,7 @@ class FloatingButton:
         win.bind("<Leave>", lambda e: self._set_hover(False))
 
         win.update_idletasks()
-        x, y = position if position else self._default_position()
+        x, y = position if position and self._on_screen(*position) else self._default_position()
         win.geometry(f"+{x}+{y}")
         win.deiconify()
         win.update_idletasks()
@@ -281,6 +281,21 @@ class FloatingButton:
         self._reshape()
         self._press_at: tuple[int, int, int, int] | None = None
         self._moved = False
+
+    def _area(self, x: int, y: int) -> tuple[int, int, int, int] | None:
+        """The monitor around a button at this position."""
+        if not self.monitor_area:
+            return None
+        try:
+            return self.monitor_area(x + self.width // 2, y + self.height // 2)
+        except Exception:
+            log.exception("could not find the button's monitor")
+            return None
+
+    def _on_screen(self, x: int, y: int) -> bool:
+        """False when the monitor the button was on is gone."""
+        ax, ay, aw, ah = self._area(x, y) or (0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight())
+        return ax <= x + self.width // 2 < ax + aw and ay <= y + self.height // 2 < ay + ah
 
     def _default_position(self) -> tuple[int, int]:
         sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
@@ -374,13 +389,7 @@ class FloatingButton:
         menu = PopupMenu(self.app.root, self.make_focus_free, self.round_corners, self.mouse_down)
         self.build_menu(menu)
         anchor = (self.win.winfo_rootx(), self.win.winfo_rooty(), self.width, self.height)
-        area = None
-        if self.monitor_area:
-            try:
-                area = self.monitor_area(anchor[0] + anchor[2] // 2, anchor[1] + anchor[3] // 2)
-            except Exception:
-                log.exception("could not find the button's monitor")
-        menu.popup(anchor, area)
+        menu.popup(anchor, self._area(*anchor[:2]))
         return "break"
 
     # -- state (call from any thread) -----------------------------------------
@@ -403,7 +412,14 @@ class FloatingButton:
         self.app.call_soon(apply)
 
     def show(self) -> None:
-        self.app.call_soon(lambda: (self.win.deiconify(), self.win.lift()))
+        def apply() -> None:
+            if not self._on_screen(self.win.winfo_x(), self.win.winfo_y()):
+                self.win.geometry("+{}+{}".format(*self._default_position()))
+                self.win.update_idletasks()  # the first lift() drops a move that is still pending
+            self.win.deiconify()
+            self.win.lift()
+
+        self.app.call_soon(apply)
 
     def hide(self) -> None:
         self.app.call_soon(self.win.withdraw)

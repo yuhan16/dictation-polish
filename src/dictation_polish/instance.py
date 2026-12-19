@@ -8,11 +8,13 @@ invocations send one-line commands over it.
 from __future__ import annotations
 
 import getpass
+import hashlib
 import logging
 import os
 import secrets
 import sys
 import threading
+from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Connection, Listener
 from pathlib import Path
 from typing import Callable
@@ -31,7 +33,9 @@ class AlreadyRunning(Exception):
 def _address() -> tuple[str, str]:
     if sys.platform == "win32":
         user = "".join(ch for ch in getpass.getuser() if ch.isalnum()) or "user"
-        return rf"\\.\pipe\dictation-polish-{user}", "AF_PIPE"
+        home = os.environ.get("DICTATION_POLISH_HOME")  # a second copy with its own folder
+        suffix = "-" + hashlib.sha256(os.path.normcase(os.path.abspath(home)).encode()).hexdigest()[:12] if home else ""
+        return rf"\\.\pipe\dictation-polish-{user}{suffix}", "AF_PIPE"
     return str(config.config_dir() / "instance.sock"), "AF_UNIX"
 
 
@@ -156,14 +160,11 @@ def send_command(cmd: str, timeout: float = 3.0) -> str | None:
     if family == "AF_UNIX" and not os.path.exists(address):
         return None
     try:
-        conn = Client(address, family=family, authkey=key_path.read_bytes())
-    except (OSError, EOFError):
+        with Client(address, family=family, authkey=key_path.read_bytes()) as conn:
+            conn.send(cmd)
+            return conn.recv() if conn.poll(timeout) else "no reply"
+    except (OSError, EOFError, AuthenticationError):
         return None
-    with conn:
-        conn.send(cmd)
-        if conn.poll(timeout):
-            return conn.recv()
-        return "no reply"
 
 
 def is_running() -> bool:

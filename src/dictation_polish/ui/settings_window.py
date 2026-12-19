@@ -49,8 +49,9 @@ class SettingsWindow:
         self.replacing: str | None = None  # provider whose key is being replaced
         self.confirming: str | None = None  # provider whose Remove was clicked once
         self.busy: str | None = None  # provider with a test running
-        self.unsaved: dict[str, str] = {}  # provider -> key that failed its test
-        self.drafts: dict[str, str] = {}  # text typed in the add-model boxes
+        self.failed: set[str] = set()  # providers whose new key failed its test
+        self.keys: dict[str, str] = {}  # text typed in the key boxes; drawing the page again must not lose it
+        self.drafts: dict[str, str] = {}  # the same for the add-model boxes
         self.notes: dict[str, tuple[str, str]] = {}  # where -> (kind, text)
 
         win = self.win = tk.Toplevel(app.root, bg=C["bg"])
@@ -181,7 +182,8 @@ class SettingsWindow:
     def go(self, section: str) -> None:
         self.section = section
         self.notes.clear()
-        self.unsaved.clear()
+        self.failed.clear()
+        self.keys.clear()
         self.replacing = self.confirming = None
         self.canvas.yview_moveto(0)
         self.render()
@@ -223,21 +225,24 @@ class SettingsWindow:
 
         if info and self.replacing != name:
             r = self.row(block, 8)
-            if info.source == "file":
-                self.button(r, "Replace", lambda: self.start_replace(name), enabled=not busy).pack(side="left")
+            self.button(r, "Replace" if info.saved else "Save another key", lambda: self.start_replace(name),
+                        enabled=not busy).pack(side="left")
             self.button(r, "Test", lambda: self.test(name), enabled=not busy).pack(side="left", padx=self.px(4))
-            if info.source == "file":
+            if info.saved:
                 sure = self.confirming == name
                 self.button(r, "Click again to remove" if sure else "Remove", lambda: self.remove(name),
                             "danger" if sure else "plain", enabled=not busy).pack(side="left")
-            else:
-                self.notes.setdefault(f"key-{name}", ("muted",
-                    f"{settings.key_name(self.cfg, name)} is set on this system and comes before a saved key. "
-                    "To change it, edit it where it was set."))
+            if info.source == "environment":
+                text = (settings.environment_note(self.cfg, name) if info.saved else
+                        f"{settings.key_name(self.cfg, name)} is set in the environment. If it is only set in your "
+                        "terminal, save the key here too, so the app has it when it starts at login.")
+                self.label(self.row(block), text, "muted", self.f_small, wraplength=self.px(440)).pack(side="left")
         elif not busy:
             r = self.row(block, 8)
             entry = self.entry(r, "Paste your new key here" if info else "Paste your key here",
-                               lambda: self.save_key(name, entry.get()), secret=True, text=self.unsaved.get(name, ""))
+                               lambda: self.save_key(name, entry.get()), secret=True, text=self.keys.get(name, ""))
+            entry.var.trace_add(  # type: ignore[attr-defined]
+                "write", lambda *a: self.keys.__setitem__(name, entry.get()))
             if info:
                 self.button(r, "Cancel", self.cancel_replace).pack(side="right")
             self.button(r, "Save", lambda: self.save_key(name, entry.get()), "primary").pack(
@@ -247,7 +252,7 @@ class SettingsWindow:
                 entry.focus_set()
             below = self.row(block)
             self.link(below, f"Get a key from {p.title}", lambda: webbrowser.open(p.key_url)).pack(side="left")
-            if name in self.unsaved:
+            if name in self.failed:
                 self.button(below, "Save anyway", lambda: self.store_key(name, entry.get())).pack(side="right")
         self.note(f"key-{name}", block)
 
@@ -259,7 +264,8 @@ class SettingsWindow:
     def cancel_replace(self) -> None:
         if self.replacing:
             self.notes.pop(f"key-{self.replacing}", None)
-            self.unsaved.pop(self.replacing, None)
+            self.failed.discard(self.replacing)
+            self.keys.pop(self.replacing, None)
         self.replacing = None
         self.render()
 
@@ -274,7 +280,7 @@ class SettingsWindow:
             if result.key_accepted:
                 self.store_key(name, key, "" if result.ok else f" Note: {result.message}.")
             else:
-                self.unsaved[name] = key
+                self.failed.add(name)
                 self.say(f"key-{name}", "bad", f"Not saved: {result.message}.")
 
         self.run_check(name, done, key=key)
@@ -283,7 +289,8 @@ class SettingsWindow:
         def change() -> str:
             switched = settings.set_key(self.cfg, name, key)
             self.replacing = None
-            self.unsaved.pop(name, None)
+            self.failed.discard(name)
+            self.keys.pop(name, None)
             return ("Key saved." + (f" {PROVIDERS[name].title} is now used for polishing." if switched else "") + extra)
 
         self.change(f"key-{name}", change)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Any, Callable
 
 from .base import BasePlatform, Clipboard
 
@@ -37,18 +38,17 @@ def os_module():
     return module
 
 
-def create(clipboard: Clipboard | None, key_delay: float) -> BasePlatform:
+def create(clipboard: Clipboard, key_delay: float,
+           call_in_main: Callable[[Callable[[], Any]], Any]) -> BasePlatform:
     check_supported()
     if sys.platform == "win32":
         from .windows import WindowsPlatform
 
-        assert clipboard is not None
         return WindowsPlatform(clipboard, key_delay)
     if sys.platform == "darwin":
         from .macos import MacPlatform
 
-        return MacPlatform(clipboard, key_delay)
+        return MacPlatform(clipboard, key_delay, call_in_main)
     from .linux_x11 import LinuxX11Platform
 
-    assert clipboard is not None
     return LinuxX11Platform(clipboard, key_delay)

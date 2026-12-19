@@ -1,3 +1,4 @@
+import sys
 import tomllib
 
 import pytest
@@ -17,13 +18,15 @@ def test_first_run_writes_defaults(isolated_config_dir):
     assert cfg.log_include_text is False
 
 
-def test_default_file_matches_defaults(isolated_config_dir):
-    path = config.ensure_config_file()
-    data = tomllib.loads(path.read_text("utf-8"))
-    for key in ("backend", "max_chars", "timeout_s"):
-        assert data[key] == config.DEFAULTS[key]
-    for section in ("openai", "deepseek", "codex_cli", "claude_cli", "timing"):
-        assert data[section] == config.DEFAULTS[section]
+def test_defaults_do_not_depend_on_the_file(isolated_config_dir):
+    from_file, built_in = config.load(), config.from_dict({})
+    assert from_file.raw == built_in.raw
+    assert set(built_in.sections) == set(config.BACKENDS)
+
+
+def test_sections_of_removed_backends_are_ignored():
+    cfg = config.from_dict({"codex_cli": {"command": "codex"}, "claude_cli": {"model": "haiku"}})
+    assert cfg.backend == "openai"
 
 
 def test_partial_config_merges_with_defaults(tmp_path):
@@ -36,7 +39,7 @@ def test_partial_config_merges_with_defaults(tmp_path):
     assert cfg.backend_model("openai") == "gpt-6.2-sol"
 
 
-@pytest.mark.parametrize("name", ["gpt", "anthropic"])
+@pytest.mark.parametrize("name", ["gpt", "codex-cli"])
 def test_unknown_backend_rejected(tmp_path, name):
     p = tmp_path / "c.toml"
     p.write_text(f'backend = "{name}"\n', encoding="utf-8")
@@ -53,14 +56,14 @@ def test_bad_toml_rejected(tmp_path):
 
 def test_set_value_keeps_comments_and_other_lines():
     text = config.DEFAULT_CONFIG_TOML.format(hotkey="<ctrl>+<alt>+j")
-    out = config.set_toml_value(text, None, "backend", "codex-cli")
-    assert 'backend = "codex-cli"' in out
-    assert "# openai | deepseek；仅供测试" in out  # trailing comment kept
+    out = config.set_toml_value(text, None, "backend", "deepseek")
+    assert 'backend = "deepseek"' in out
+    assert "# openai | deepseek；dummy" in out  # trailing comment kept
     out = config.set_toml_value(out, "openai", "model", "gpt-6.1-terra")
     data = tomllib.loads(out)
-    assert data["backend"] == "codex-cli"
+    assert data["backend"] == "deepseek"
     assert data["openai"]["model"] == "gpt-6.1-terra"
-    assert data["claude_cli"]["model"] == "haiku"
+    assert data["deepseek"]["model"] == "deepseek-flash"
     assert out.count("\n") == text.count("\n")
 
 
@@ -144,3 +147,42 @@ def test_mac_also_reads_dot_config(tmp_path, monkeypatch):
     fallback.parent.mkdir(parents=True)
     fallback.write_text("DP_TEST_MAC=from-dot-config\n", encoding="utf-8")
     assert config.load_env_file() == ["DP_TEST_MAC"]
+
+
+def test_set_value_replaces_a_list_over_several_lines():
+    text = '[a]\nk = [\n  "x",  # first\n  "]",\n]  # note\nother = 1\n\n[b]\nk = 2\n'
+    out = config.set_toml_value(text, "a", "k", ["y"])
+    assert out == '[a]\nk = ["y"]  # note\nother = 1\n\n[b]\nk = 2\n'
+
+
+def test_a_file_we_cannot_edit_is_reported_and_kept(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('ui = { show_button = true }\n', encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="by hand"):
+        config.update_config_file(p, "ui", "show_button", False)
+    assert p.read_text("utf-8") == 'ui = { show_button = true }\n'
+
+
+def test_config_with_bom(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('backend = "dummy"\n', encoding="utf-8-sig")
+    assert config.load(p).backend == "dummy"
+    config.update_config_file(p, None, "backend", "deepseek")
+    assert config.load(p).backend == "deepseek"
+
+
+def test_files_that_are_not_utf8_are_named(tmp_path):
+    for name, read in (("c.toml", config.load), (".env", config.load_env_file)):
+        p = tmp_path / name
+        p.write_text("KEY=1\n", encoding="utf-16")  # what PowerShell 5 writes with >
+        with pytest.raises(config.ConfigError, match="not UTF-8"):
+            read(p)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
+def test_symlinked_config_stays_a_symlink(tmp_path):
+    real, link = tmp_path / "dotfiles.toml", tmp_path / "config.toml"
+    real.write_text('backend = "openai"\n', encoding="utf-8")
+    link.symlink_to(real)
+    config.update_config_file(link, None, "backend", "dummy")
+    assert link.is_symlink() and config.load(real).backend == "dummy"

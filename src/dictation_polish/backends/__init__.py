@@ -31,12 +31,6 @@ def create(name: str, config: cfg.Config) -> Backend:
     if name == "deepseek":
         from .openai import DeepSeekBackend
         return DeepSeekBackend(section, config.timeout_s, build)
-    if name == "codex-cli":
-        from .cli import CodexCliBackend
-        return CodexCliBackend(section, config.timeout_s, build)
-    if name == "claude-cli":
-        from .cli import ClaudeCliBackend
-        return ClaudeCliBackend(section, config.timeout_s, build)
     if name == "dummy":
         from .dummy import DummyBackend
         return DummyBackend(section, config.timeout_s, build)

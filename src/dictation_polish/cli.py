@@ -64,7 +64,7 @@ def _load_cfg(args: argparse.Namespace) -> cfgmod.Config:
     cfg = cfgmod.load()
     backend = getattr(args, "backend", None)
     if backend:
-        if backend not in cfgmod.BACKEND_SECTIONS:
+        if backend not in cfgmod.BACKENDS:
             raise cfgmod.ConfigError(f"unknown backend {backend!r}")
         cfg.backend = backend
     model = getattr(args, "model", None)
@@ -77,12 +77,31 @@ def _load_cfg(args: argparse.Namespace) -> cfgmod.Config:
     return cfg
 
 
+def _read_stdin() -> str:
+    """Piped text is normally UTF-8, but Windows may use its own code page. Answer in the same encoding."""
+    if sys.stdin.isatty() or not hasattr(sys.stdin, "buffer"):
+        return sys.stdin.read()
+    data, encoding = sys.stdin.buffer.read(), "utf-8"
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        encoding = sys.stdin.encoding
+        text = data.decode(encoding)
+    if sys.stdout is not None and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding=encoding)  # type: ignore[union-attr]
+    return text
+
+
 def cmd_polish(args: argparse.Namespace) -> int:
     from . import backends
     from .prompt import sanitize
 
     cfg = _load_cfg(args)
-    draft = sys.stdin.read().replace("\r\n", "\n").strip()
+    try:
+        draft = _read_stdin().replace("\r\n", "\n").strip()
+    except UnicodeDecodeError:
+        _err("error: can't read the text; send it as UTF-8")
+        return 1
     if not draft:
         _err("nothing to polish (stdin was empty)")
         return 1
@@ -111,7 +130,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
     cfg = cfgmod.load()
     names = [n.strip() for n in (args.backends or cfg.backend).split(",") if n.strip()]
-    bad = [n for n in names if n not in cfgmod.BACKEND_SECTIONS]
+    bad = [n for n in names if n not in cfgmod.BACKENDS]
     if bad:
         _err(f"unknown backend(s): {', '.join(bad)}")
         return 1
@@ -155,7 +174,7 @@ def cmd_config(args: argparse.Namespace) -> int:
 
     cfg = cfgmod.load()
     custom = cfgmod.config_dir() / "polish.md"
-    is_custom = custom.is_file() and custom.read_text("utf-8").strip()
+    is_custom = custom.is_file() and cfgmod.read_text(custom).strip()
     p = settings.PROVIDERS.get(cfg.backend)
     _out(f"Provider       {p.title if p else cfg.backend + ' (test)'}")
     _out(f"Model          {cfg.backend_model() or '-'}")
@@ -213,6 +232,8 @@ def cmd_set_api(args: argparse.Namespace) -> int:
         if not result.ok:
             _err(f"warning: {result.message}")
     switched = settings.set_key(cfg, p.name, key)
+    if settings.key_info(cfg, p.name).source == "environment":
+        _err(f"note: {settings.environment_note(cfg, p.name)}")
     also = f" and {p.title} is now used for polishing" if switched else ""
     return _changed(f"{p.title} key saved{also}.")
 
@@ -308,13 +329,13 @@ def build_parser() -> argparse.ArgumentParser:
         sp.set_defaults(func=cmd_simple)
 
     pol = sub.add_parser("polish", help="stdin -> stdout, no UI")
-    pol.add_argument("--backend", help="override the configured backend")
+    pol.add_argument("--backend", help="openai or deepseek, instead of the configured one")
     pol.add_argument("--model", help="use this model once (a listed model also selects its provider)")
     pol.set_defaults(func=cmd_polish)
 
-    b = sub.add_parser("bench", help="compare backends on sample dictations")
+    b = sub.add_parser("bench", help="compare the APIs on sample dictations")
     b.add_argument("samples_dir")
-    b.add_argument("--backends", help="comma-separated, default: the configured backend")
+    b.add_argument("--backends", help="comma-separated, for example openai,deepseek")
     b.add_argument("--runs", type=int, default=3)
     b.add_argument("--out", help="output folder (default ./bench-out)")
     b.set_defaults(func=cmd_bench)
@@ -357,7 +378,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    cfgmod.load_env_file()  # API keys for apps started at login
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
@@ -365,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     from .settings import SettingsError
 
     try:
+        cfgmod.load_env_file()  # API keys for apps started at login
         return args.func(args)
     except cfgmod.ConfigError as e:
         _err(f"config error: {e}")

@@ -39,12 +39,12 @@ def default_hotkey() -> str:
     return "<cmd>+<alt>+j" if sys.platform == "darwin" else "<ctrl>+<alt>+j"
 
 
-# Written to config.toml on first run. Keep it in sync with DEFAULTS below.
+# Written to config.toml on first run. It is also where every default comes from.
 DEFAULT_CONFIG_TOML = """\
 # dictation-polish 配置文件。修改后重启：dictation-polish stop && dictation-polish run
 # API key 放在环境变量里，或同一文件夹的 .env 文件里（OPENAI_API_KEY=sk-... 或 DEEPSEEK_API_KEY=sk-...）。
 
-backend = "openai"               # openai | deepseek；仅供测试：codex-cli | claude-cli | dummy
+backend = "openai"               # openai | deepseek；dummy 仅供测试，不请求模型
 hotkey = "{hotkey}"
 max_chars = 8000
 timeout_s = 30
@@ -60,17 +60,6 @@ model = "deepseek-flash"         # 或 deepseek-v4-pro
 reasoning_effort = "none"        # none = 关闭思考，最快；可选 low | high | max
 api_key_env = "DEEPSEEK_API_KEY"
 base_url = "https://api.deepseek.com"
-
-# 以下两个后端仅供测试对比（dictation-polish polish --backend / bench）
-
-[codex_cli]
-command = "codex"
-model = ""                       # 空 = codex 默认模型
-reasoning_effort = "low"
-
-[claude_cli]
-command = "claude"
-model = "haiku"
 
 [ui]
 show_button = true
@@ -88,44 +77,8 @@ level = "info"
 include_text = false             # 除非开启，否则日志里不写草稿和结果文本
 """
 
-DEFAULTS: dict[str, Any] = {
-    "backend": "openai",
-    "hotkey": None,  # filled by default_hotkey()
-    "max_chars": 8000,
-    "timeout_s": 30,
-    "openai": {
-        "model": "gpt-6.2-sol",
-        "reasoning_effort": "low",
-        "api_key_env": "OPENAI_API_KEY",
-        "base_url": "https://api.openai.com/v1",
-    },
-    "deepseek": {
-        "model": "deepseek-flash",
-        "reasoning_effort": "none",
-        "api_key_env": "DEEPSEEK_API_KEY",
-        "base_url": "https://api.deepseek.com",
-    },
-    "codex_cli": {"command": "codex", "model": "", "reasoning_effort": "low"},
-    "claude_cli": {"command": "claude", "model": "haiku"},
-    "dummy": {"delay_s": 1.0},
-    "ui": {"show_button": True, "button_position": {}},
-    "timing": {
-        "copy_wait": 300,
-        "select_all_copy_wait": 1000,
-        "paste_restore_delay": 400,
-        "key_delay": 30,
-        "modifier_release_timeout": 1000,
-    },
-    "log": {"level": "info", "include_text": False},
-}
+BACKENDS = ("openai", "deepseek", "dummy")  # each has a section of the same name
 
-BACKEND_SECTIONS = {
-    "openai": "openai",
-    "deepseek": "deepseek",
-    "codex-cli": "codex_cli",
-    "claude-cli": "claude_cli",
-    "dummy": "dummy",
-}
 
 class ConfigError(Exception):
     pass
@@ -133,15 +86,15 @@ class ConfigError(Exception):
 
 @dataclass
 class Timing:
-    copy_wait: float = 0.300
-    select_all_copy_wait: float = 1.000
-    paste_restore_delay: float = 0.400
-    key_delay: float = 0.030
-    modifier_release_timeout: float = 1.000
+    copy_wait: float
+    select_all_copy_wait: float
+    paste_restore_delay: float
+    key_delay: float
+    modifier_release_timeout: float
 
     @classmethod
     def from_ms(cls, d: dict[str, Any]) -> "Timing":
-        return cls(**{k: float(d[k]) / 1000.0 for k in cls.__dataclass_fields__ if k in d})
+        return cls(**{k: float(d[k]) / 1000.0 for k in cls.__dataclass_fields__})
 
 
 @dataclass
@@ -159,8 +112,7 @@ class Config:
     raw: dict[str, Any] = field(default_factory=dict)
 
     def backend_section(self, backend: str | None = None) -> dict[str, Any]:
-        name = backend or self.backend
-        return self.sections.get(BACKEND_SECTIONS.get(name, name), {})
+        return self.sections[backend or self.backend]
 
     def backend_model(self, backend: str | None = None) -> str:
         return str(self.backend_section(backend).get("model", "") or "")
@@ -180,24 +132,34 @@ def config_path() -> Path:
     return config_dir() / "config.toml"
 
 
+def read_text(path: Path) -> str:
+    """A text file from the config folder. Windows editors may put a BOM in front."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path} is not UTF-8 text; save it again with the encoding UTF-8") from None
+
+
+def _default_toml() -> str:
+    return DEFAULT_CONFIG_TOML.format(hotkey=default_hotkey())
+
+
 def ensure_config_file() -> Path:
     path = config_path()
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(DEFAULT_CONFIG_TOML.format(hotkey=default_hotkey()), encoding="utf-8")
+        path.write_text(_default_toml(), encoding="utf-8")
     return path
 
 
 def from_dict(data: dict[str, Any], path: Path | None = None) -> Config:
-    defaults = copy.deepcopy(DEFAULTS)
-    defaults["hotkey"] = default_hotkey()
-    merged = _deep_merge(defaults, data)
+    merged = _deep_merge(tomllib.loads(_default_toml()), data)
     backend = str(merged["backend"])
-    if backend not in BACKEND_SECTIONS:
+    if backend not in BACKENDS:
         raise ConfigError(
-            f"unknown backend {backend!r}; choose one of {', '.join(BACKEND_SECTIONS)}"
+            f"unknown backend {backend!r}; choose one of {', '.join(BACKENDS)}"
         )
-    sections = {name: merged[name] for name in BACKEND_SECTIONS.values()}
+    sections = {name: merged.setdefault(name, {}) for name in BACKENDS}
     try:
         return Config(
             backend=backend,
@@ -219,7 +181,7 @@ def from_dict(data: dict[str, Any], path: Path | None = None) -> Config:
 def load(path: Path | None = None) -> Config:
     path = path or ensure_config_file()
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(read_text(path))
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}") from e
     return from_dict(data, path)
@@ -274,8 +236,7 @@ def load_env_file(path: Path | None = None) -> list[str]:
     for p in [path] if path else env_file_candidates():
         if not p.is_file():
             continue
-        # utf-8-sig: Windows editors may put a BOM before the first key.
-        for key, value in parse_env_file(p.read_text(encoding="utf-8-sig")).items():
+        for key, value in parse_env_file(read_text(p)).items():
             if value and not os.environ.get(key):
                 os.environ[key] = value
                 _from_env_file[key] = value
@@ -285,6 +246,10 @@ def load_env_file(path: Path | None = None) -> list[str]:
 
 def key_is_from_file(name: str) -> bool:
     return name in _from_env_file and os.environ.get(name) == _from_env_file[name]
+
+
+def env_file_has(name: str) -> bool:
+    return any(p.is_file() and parse_env_file(read_text(p)).get(name) for p in env_file_candidates())
 
 
 def reload_env_file() -> None:
@@ -309,7 +274,7 @@ def write_env_key(name: str, value: str | None) -> None:
     for path in env_file_candidates() if value is None else [env_file_path()]:
         if value is None and not path.is_file():
             continue
-        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        lines = read_text(path).splitlines() if path.is_file() else []
         new = None if value is None else f"{name}={value}"
         out: list[str] = []
         for line in lines:
@@ -356,8 +321,8 @@ def toml_value(value: Any) -> str:
 def set_toml_value(text: str, section: str | None, key: str, value: Any) -> str:
     """Return ``text`` with ``key`` in ``[section]`` (or top level) set to ``value``.
 
-    Replaces the existing single-line assignment, keeping a trailing comment, or
-    appends the key to the section (creating the section if needed).
+    Replaces the existing assignment, keeping a trailing comment, or appends the
+    key to the section (creating the section if needed).
     """
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -376,9 +341,10 @@ def set_toml_value(text: str, section: str | None, key: str, value: Any) -> str:
                 section_end = i + 1
             km = key_re.match(line.rstrip("\n"))
             if km:
-                comment = _trailing_comment(km.group(2))
+                last = _last_line_of_value(lines, i)
+                comment = _trailing_comment(km.group(2) if last == i else lines[last])
                 pad = "  " if comment else ""
-                lines[i] = f"{km.group(1)}{key} = {new_value}{pad}{comment}\n"
+                lines[i:last + 1] = [f"{km.group(1)}{key} = {new_value}{pad}{comment}\n"]
                 return "".join(lines)
     assignment = f"{key} = {new_value}\n"
     if section is None:
@@ -402,6 +368,17 @@ def set_toml_value(text: str, section: str | None, key: str, value: Any) -> str:
     return "".join(lines)
 
 
+def _last_line_of_value(lines: list[str], first: int) -> int:
+    """An array may continue over several lines: the value ends where the TOML is complete."""
+    for last in range(first, len(lines)):
+        try:
+            tomllib.loads("".join(lines[first:last + 1]))
+            return last
+        except tomllib.TOMLDecodeError:
+            pass
+    return first
+
+
 def _trailing_comment(value_part: str) -> str:
     """Find a ``# comment`` after a value, ignoring ``#`` inside strings."""
     in_str: str | None = None
@@ -422,9 +399,12 @@ def _trailing_comment(value_part: str) -> str:
 
 
 def update_config_file(path: Path, section: str | None, key: str, value: Any) -> None:
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    new_text = set_toml_value(text, section, key, value)
-    tomllib.loads(new_text)  # never write a file we can't read back
-    tmp = path.with_suffix(".toml.tmp")
+    path = path.resolve()  # keep a symlinked config.toml a symlink
+    new_text = set_toml_value(read_text(path) if path.exists() else "", section, key, value)
+    try:
+        tomllib.loads(new_text)  # never write a file we can't read back
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"could not change {key} in {path} ({e}); please edit it by hand") from e
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(new_text, encoding="utf-8")
     os.replace(tmp, path)

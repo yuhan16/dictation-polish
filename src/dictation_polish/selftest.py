@@ -11,7 +11,7 @@ import time
 import tkinter as tk
 from typing import Any
 
-from .config import Config, Timing
+from .config import Config
 from .core.cycle import Outcome, PolishCycle
 
 DRAFT = "um so this is is a test draft"
@@ -88,14 +88,14 @@ def _make_test_box(app) -> tuple[tk.Toplevel, tk.Text]:
     return win, text
 
 
-def run(report, cfg: Config | None, interactive: bool = False) -> None:
+def run(report, cfg: Config, interactive: bool = False) -> None:
     from .platform import create as create_platform
     from .ui.tk_ui import TkApp, TkClipboard
 
     PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
     app = TkApp()
-    platform = create_platform(TkClipboard(app), (cfg.timing.key_delay if cfg else 0.03))
-    timing = cfg.timing if cfg else Timing()
+    platform = create_platform(TkClipboard(app), cfg.timing.key_delay, app.call_in_main)
+    timing = cfg.timing
     win, text = _make_test_box(app)
     guarded = _Guarded(platform, win)
     results: list[tuple[str, str, str, str]] = []

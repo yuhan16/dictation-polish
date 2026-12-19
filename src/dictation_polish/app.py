@@ -33,7 +33,7 @@ def _run(cfg: cfgmod.Config) -> int:
         from .ui.tk_ui import FloatingButton, ResultWindow, TkApp as App, TkClipboard as Clipboard
 
     app = App()
-    platform = create_platform(Clipboard(app), cfg.timing.key_delay)
+    platform = create_platform(Clipboard(app), cfg.timing.key_delay, app.call_in_main)
 
     controller = Controller(
         cfg, app, platform,

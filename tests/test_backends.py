@@ -1,5 +1,5 @@
-import sys
-import textwrap
+import http.client
+import io
 import threading
 import time
 
@@ -8,20 +8,10 @@ import pytest
 from dictation_polish import backends, config
 from dictation_polish.backends.base import BackendError, Cancelled, run_cancellable
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="fake CLIs are POSIX scripts")
-
-
-def fake_cli(tmp_path, name, body):
-    path = tmp_path / name
-    path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body), encoding="utf-8")
-    path.chmod(0o755)
-    return str(path)
-
-
 def make(name, **section):
     data = {}
     if section:
-        data[config.BACKEND_SECTIONS[name]] = section
+        data[name] = section
     cfg = config.from_dict({"backend": name, "timeout_s": 5, **data})
     return backends.create(name, cfg)
 
@@ -49,91 +39,12 @@ def test_dummy_backend():
     assert b.polish("um  hello, 嗯，世界", threading.Event()) == "hello, 世界"
 
 
-def test_codex_cli_reads_last_message_file_and_scrubs_keys(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak")
-    cmd = fake_cli(tmp_path, "codex", """
-        import os, sys
-        args = sys.argv[1:]
-        prompt = sys.stdin.read()
-        assert args[0] == "exec" and args[-1] == "-"
-        assert "--sandbox" in args and args[args.index("--sandbox") + 1] == "read-only"
-        assert "OPENAI_API_KEY" not in os.environ
-        assert "<draft>" in prompt and "Output only the polished text." in prompt
-        out = args[args.index("-o") + 1]
-        open(out, "w").write("Polished by codex.")
-        print("lots of agent log noise", file=sys.stderr)
-    """)
-    b = make("codex-cli", command=cmd)
-    assert b.polish("um draft", threading.Event()) == "Polished by codex."
-
-
-def test_claude_cli_passes_system_prompt_and_stdin(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
-    monkeypatch.setenv("CLAUDECODE", "1")
-    cmd = fake_cli(tmp_path, "claude", """
-        import os, sys
-        args = sys.argv[1:]
-        assert args[0] == "-p"
-        assert args[args.index("--tools") + 1] == ""
-        assert "Output only the polished text." in args[args.index("--system-prompt") + 1]
-        assert "ANTHROPIC_API_KEY" not in os.environ and "CLAUDECODE" not in os.environ
-        data = sys.stdin.read()
-        assert data.startswith("Polish the dictated text")
-        print("Polished by claude.")
-    """)
-    b = make("claude-cli", command=cmd)
-    assert b.polish("um draft", threading.Event()).strip() == "Polished by claude."
-
-
-def test_cli_failure_reports_stderr(tmp_path):
-    cmd = fake_cli(tmp_path, "claude", """
-        import sys
-        sys.stdin.read()
-        print("not logged in", file=sys.stderr)
-        sys.exit(3)
-    """)
-    with pytest.raises(BackendError, match="exited with 3: not logged in"):
-        make("claude-cli", command=cmd).polish("x", threading.Event())
-
-
-def test_cli_cancel_kills_process(tmp_path):
-    marker = tmp_path / "still-running"
-    cmd = fake_cli(tmp_path, "claude", f"""
-        import sys, time
-        sys.stdin.read()
-        time.sleep(1.5)
-        open({str(marker)!r}, "w").write("x")
-    """)
-    ev = threading.Event()
-    threading.Timer(0.2, ev.set).start()
-    with pytest.raises(Cancelled):
-        make("claude-cli", command=cmd).polish("x", ev)
-    time.sleep(2)
-    assert not marker.exists()
-
-
-def test_missing_command():
-    with pytest.raises(BackendError, match="command not found"):
-        make("codex-cli", command="definitely-not-a-command-xyz").polish("x", threading.Event())
-
-
 def test_openai_needs_model_and_key(monkeypatch):
     with pytest.raises(BackendError, match="model"):
         make("openai", model="").polish("x", threading.Event())
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(BackendError, match="OPENAI_API_KEY"):
         make("openai", model="some-model").polish("x", threading.Event())
-
-
-def test_codex_model_not_found_hint(tmp_path):
-    cmd = fake_cli(tmp_path, "codex", """
-        import sys
-        sys.stdin.read()
-        print('ERROR: {"error":{"code":"model_not_found"}}', file=sys.stderr)
-        sys.exit(1)
-    """)
-    with pytest.raises(BackendError, match=r"set \[codex_cli\] model"):
-        make("codex-cli", command=cmd).polish("x", threading.Event())
 
 
 class _FakeHTTP:
@@ -210,3 +121,39 @@ def test_missing_key_names_the_file_to_edit(isolated_config_dir, monkeypatch):
         make("deepseek").polish("x", threading.Event())
     assert "DEEPSEEK_API_KEY is not set" in str(e.value)
     assert str(isolated_config_dir / ".env") in str(e.value)
+
+
+@pytest.mark.parametrize("error, shown", [
+    (b"<html>Please log in</html>", "login page"),  # a Wi-Fi login page answers with 200
+    (b"\xff\xfe", "login page"),
+    (http.client.RemoteDisconnected("closed"), "network error"),
+    (http.client.IncompleteRead(b""), "network error"),
+    (ConnectionResetError("reset"), "network error"),
+    (ValueError("Invalid header value b'Bearer sk-secret'"), "login page"),
+])
+def test_broken_replies_are_backend_errors(monkeypatch, error, shown):
+    from dictation_polish.backends import openai as oa
+
+    def fake_urlopen(req, timeout):
+        if isinstance(error, Exception):
+            raise error
+        return io.BytesIO(error)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setattr(oa.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(BackendError, match=shown) as e:
+        make("openai").polish("x", threading.Event())
+    assert "sk-secret" not in str(e.value)
+
+
+def test_bad_base_url(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    with pytest.raises(BackendError, match="base_url"):
+        make("openai", base_url="api.openai.com/v1").polish("x", threading.Event())
+
+
+def test_unknown_deepseek_model_is_named():
+    from dictation_polish.backends.errors import short_error
+
+    assert short_error("DeepSeek: HTTP 400 The supported API model names are deepseek-flash, "
+                       "deepseek-v4-pro, but you passed old.") == "Bad model"
