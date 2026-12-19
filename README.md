@@ -95,7 +95,7 @@ dictation-polish autostart on # 登录时自动启动
 
 ```text
 dictation-polish stop | show | hide | trigger
-dictation-polish polish [--backend X] [--model Y]   # stdin → stdout
+dictation-polish polish [--backend X] [--model Y]   # stdin → stdout；只影响这一次，列表里的模型会自动用对应的服务商
 dictation-polish bench 样本目录 --backends openai,claude-cli --runs 3
 dictation-polish doctor [--no-call] [--interactive]
 dictation-polish settings                     # 打开设置窗口

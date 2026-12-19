@@ -186,6 +186,31 @@ def test_cli_models(cfg, monkeypatch, capsys):
     assert run_cli(monkeypatch, "set-api", "nobody") == 1
 
 
+@pytest.mark.parametrize("active, args, used", [
+    ("deepseek", ["--model", "gpt-6.3-astra"], ("openai", "gpt-6.3-astra")),
+    ("openai", ["--model", "deepseek-flash"], ("deepseek", "deepseek-flash")),
+    ("deepseek", ["--model", "deepseek-v4-pro"], ("deepseek", "deepseek-v4-pro")),  # not listed
+    ("deepseek", ["--backend", "openai", "--model", "deepseek-flash"], ("openai", "deepseek-flash")),
+    ("codex-cli", ["--model", "gpt-6.2-sol"], ("codex-cli", "gpt-6.2-sol")),
+])
+def test_polish_model_option_selects_the_provider(cfg, monkeypatch, capsys, active, args, used):
+    from dictation_polish import backends
+
+    config.update_config_file(config.ensure_config_file(), None, "backend", active)
+    calls = []
+
+    class Fake:
+        def polish(self, text, cancel):
+            return text
+
+    monkeypatch.setattr(backends, "create",
+                        lambda name, c: calls.append((name, c.backend_model(name))) or Fake())
+    monkeypatch.setattr(sys, "stdin", io.StringIO("some text"))
+    assert cli.main(["polish", *args]) == 0
+    assert calls == [used]
+    assert config.load().backend == active  # only for this one call
+
+
 def test_window_draws_every_section(cfg, monkeypatch):
     import tkinter as tk
     from dictation_polish.ui import settings_window, tk_ui

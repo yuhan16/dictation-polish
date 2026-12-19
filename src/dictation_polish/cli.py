@@ -69,6 +69,10 @@ def _load_cfg(args: argparse.Namespace) -> cfgmod.Config:
         cfg.backend = backend
     model = getattr(args, "model", None)
     if model:
+        if not backend:
+            from . import settings
+
+            cfg.backend = settings.backend_for_model(cfg, model)
         cfg.backend_section()["model"] = model
     return cfg
 
@@ -305,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pol = sub.add_parser("polish", help="stdin -> stdout, no UI")
     pol.add_argument("--backend", help="override the configured backend")
-    pol.add_argument("--model", help="override the backend's model")
+    pol.add_argument("--model", help="use this model once (a listed model also selects its provider)")
     pol.set_defaults(func=cmd_polish)
 
     b = sub.add_parser("bench", help="compare backends on sample dictations")

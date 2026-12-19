@@ -184,6 +184,16 @@ def find_model(cfg: Config, model: str) -> str:
     raise SettingsError(f"unknown model {model!r}; add it first: dictation-polish config add-model PROVIDER {model}")
 
 
+def backend_for_model(cfg: Config, model: str) -> str:
+    """The backend to try a model on: the active one, unless only another provider lists the model."""
+    if cfg.backend not in PROVIDERS or any(m.name == model for m in models(cfg, cfg.backend)):
+        return cfg.backend
+    try:
+        return find_model(cfg, model)
+    except SettingsError:
+        return cfg.backend  # not in any list: may still be a model of the active provider
+
+
 def _set_list(cfg: Config, name: str, key: str, values: list[str]) -> None:
     if values != cfg.sections[name].get(key, []):
         _save(cfg, cfgmod.BACKEND_SECTIONS[name], key, values)
