@@ -6,14 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config
-
 
 def spawn(*args: str) -> subprocess.Popen:
     # -P: without it Python would first import from the current folder, whatever is in there.
     argv = [sys.executable, "-P", "-m", "dictation_polish", *args]
-    kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
-                    "env": config.child_env()}
+    kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if sys.platform == "win32":
         pythonw = Path(sys.executable).with_name("pythonw.exe")
         if pythonw.exists():

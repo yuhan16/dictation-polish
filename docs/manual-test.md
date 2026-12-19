@@ -12,8 +12,8 @@ dictation-polish doctor --interactive
 
 ## 准备（每个系统一次）
 
-- [ ] Windows：`python scripts\proto_focus_free_windows.py`，记录变体 A 是否可用；不行再试 `--subclass`（变体 B）。
-- [ ] macOS：`python scripts/proto_focus_free_macos.py`，记录面板点击后前台应用是否不变。
+- [ ] Windows：`doctor --interactive` 中点击测试按钮，「focus-free button」为 PASS。
+- [ ] macOS：点击 Polish 按钮后，文本框仍有焦点，可以直接打字。
 - [ ] macOS：第一次运行时授予「辅助功能」权限并重启程序；授权前点按钮应显示「No permission」。
 - [ ] macOS：在 Chrome 里按 Cmd+Option+J，触发润色而不是打开控制台。
 - [ ] `dictation-polish run`，按钮出现在屏幕右下角，可以拖动；重启后位置保持。
@@ -39,6 +39,10 @@ dictation-polish doctor --interactive
 - [ ] `dictation-polish autostart on`，重启（或注销再登录）后按钮自动出现。
 - [ ] `dictation-polish hide` / `show` / `stop` 都生效；`stop` 后再 `run` 可以重新启动。
 - [ ] 右键菜单切换模型后，`config.toml` 中的 `backend` 和对应部分（`[openai]` 或 `[deepseek]`）的 `model` 被更新，注释保留。
+- [ ] 模型快返回时按住 Ctrl（Mac：Cmd）不放，不会触发应用的其他快捷键，而是弹出结果窗口。
+- [ ] macOS：「Not pasted」窗口打开时运行 `dictation-polish stop`，程序完全退出。
+- [ ] Windows：把按钮放在任务栏上，重启程序后位置不变。
+- [ ] 把 `config.toml` 改出一个语法错误，点「Settings…」，窗口显示错误；改回后点「Try again」恢复。
 - [ ] 按住热键约一秒再松开，正常润色，不会显示「Cancelled」。
 - [ ] 选中一整行（三击，包括换行）后润色，下一行没有被接上来。
 - [ ] Windows：按 Ctrl+Alt+Del 再返回，或锁屏再解锁，然后输入字母 j，不会触发润色；热键仍然有效。

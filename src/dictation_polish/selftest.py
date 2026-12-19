@@ -181,8 +181,12 @@ def _interactive_button(app, platform, timing, win, focus_box, set_text, get_tex
 
     def on_click() -> None:
         def work():
-            outcome["r"] = PolishCycle(platform, _Upper(), timing).run(threading.Event())
-            clicked.set()
+            try:
+                outcome["r"] = PolishCycle(platform, _Upper(), timing).run(threading.Event())
+            except NotOurWindow:
+                pass  # the click moved the focus away: exactly what we test for
+            finally:
+                clicked.set()
         threading.Thread(target=work, daemon=True).start()
 
     def make_button():
@@ -199,8 +203,9 @@ def _interactive_button(app, platform, timing, win, focus_box, set_text, get_tex
     if not clicked.wait(60):
         add("FAIL", "focus-free button", "no click within 60 s")
         return
-    r = outcome["r"]
-    ok = r.outcome is Outcome.PASTED and get_text() == DRAFT.upper()
-    add("PASS" if ok else "FAIL", "focus-free button", f"{r.outcome.name}, box now {get_text()!r}",
+    r = outcome.get("r")
+    ok = r is not None and r.outcome is Outcome.PASTED and get_text() == DRAFT.upper()
+    add("PASS" if ok else "FAIL", "focus-free button",
+        f"{r.outcome.name}, box now {get_text()!r}" if r else "the test window was no longer in front after the click",
         "the button took focus: on this OS use the hotkey only")
     app.call_in_main(button.win.destroy)

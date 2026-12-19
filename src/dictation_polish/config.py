@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 import sys
@@ -17,6 +18,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 APP_NAME = "dictation-polish"
 
@@ -78,6 +81,7 @@ include_text = false             # 除非开启，否则日志里不写草稿和
 """
 
 BACKENDS = ("openai", "deepseek", "dummy")  # each has a section of the same name
+REMOVED_BACKENDS = ("codex-cli", "claude-cli")
 
 
 class ConfigError(Exception):
@@ -154,6 +158,9 @@ def ensure_config_file() -> Path:
 
 def from_dict(data: dict[str, Any], path: Path | None = None) -> Config:
     merged = _deep_merge(tomllib.loads(_default_toml()), data)
+    if merged["backend"] in REMOVED_BACKENDS:
+        log.warning("the backend %s was removed; using openai instead", merged["backend"])
+        merged["backend"] = "openai"
     backend = str(merged["backend"])
     if backend not in BACKENDS:
         raise ConfigError(
@@ -212,8 +219,8 @@ def parse_env_file(text: str) -> dict[str, str]:
         if line.startswith("export "):
             line = line[len("export "):].lstrip()
         key, value = (part.strip() for part in line.split("=", 1))
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
+        if value[:1] in ("'", '"') and (end := value.find(value[0], 1)) > 0:
+            value = value[1:end]  # what follows can only be a comment
         elif " #" in value:
             value = value.split(" #", 1)[0].rstrip()
         if key.replace("_", "").isalnum():
@@ -221,49 +228,17 @@ def parse_env_file(text: str) -> dict[str, str]:
     return out
 
 
-# Keys this process took from a .env file, so we can tell them from real
-# environment variables, reload them, and not pass them on to child processes.
-_from_env_file: dict[str, str] = {}
+def saved_key(name: str) -> str:
+    """The value from the .env file(s), or ""."""
+    for path in env_file_candidates():
+        if path.is_file() and (value := parse_env_file(read_text(path)).get(name)):
+            return value
+    return ""
 
 
-def load_env_file(path: Path | None = None) -> list[str]:
-    """Put keys from the .env file(s) into os.environ, unless already set.
-
-    The app usually starts at login, where shell exports don't apply, so API
-    keys can live here instead. Returns the names loaded (never the values).
-    """
-    loaded = []
-    for p in [path] if path else env_file_candidates():
-        if not p.is_file():
-            continue
-        for key, value in parse_env_file(read_text(p)).items():
-            if value and not os.environ.get(key):
-                os.environ[key] = value
-                _from_env_file[key] = value
-                loaded.append(key)
-    return loaded
-
-
-def key_is_from_file(name: str) -> bool:
-    return name in _from_env_file and os.environ.get(name) == _from_env_file[name]
-
-
-def env_file_has(name: str) -> bool:
-    return any(p.is_file() and parse_env_file(read_text(p)).get(name) for p in env_file_candidates())
-
-
-def reload_env_file() -> None:
-    """Read the .env file(s) again after a change; real environment variables stay."""
-    for name in list(_from_env_file):
-        if key_is_from_file(name):
-            del os.environ[name]
-    _from_env_file.clear()
-    load_env_file()
-
-
-def child_env() -> dict[str, str]:
-    """The environment for another copy of ourselves: it reads the .env file itself."""
-    return {k: v for k, v in os.environ.items() if not key_is_from_file(k)}
+def api_key(name: str) -> str:
+    """The environment first, then .env: the app started at login doesn't see shell exports."""
+    return os.environ.get(name, "").strip() or saved_key(name)
 
 
 def write_env_key(name: str, value: str | None) -> None:
@@ -292,7 +267,6 @@ def write_env_key(name: str, value: str | None) -> None:
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
             fh.write("".join(line + "\n" for line in out))
         os.replace(tmp, path)
-    reload_env_file()
 
 
 # --- small in-place TOML edits ------------------------------------------------

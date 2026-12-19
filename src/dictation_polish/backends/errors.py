@@ -23,6 +23,7 @@ def short_error(message: str) -> str:
         return "Rate limited"
     if "network error" in m or "connection" in m:
         return "Offline"
-    if "model" in m and any(k in m for k in ("not found", "not exist", "not supported", "supported api model", "set [")):
+    if "model" in m and any(k in m for k in ("not found", "not exist", "not supported", "supported api model",
+                                       "not have access", "set [")):
         return "Bad model"
     return "Failed"

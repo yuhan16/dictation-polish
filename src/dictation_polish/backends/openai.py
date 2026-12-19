@@ -5,13 +5,12 @@ from __future__ import annotations
 import http.client
 import json
 import logging
-import os
 import threading
 import urllib.error
 import urllib.request
 from typing import Any
 
-from ..config import env_file_path
+from ..config import api_key, env_file_path
 from .base import BackendError, run_cancellable
 
 log = logging.getLogger(__name__)
@@ -25,7 +24,7 @@ class OpenAIBackend:
     max_tokens_param = "max_completion_tokens"
 
     def __init__(self, section: dict[str, Any], timeout: float, build: Any, key: str | None = None):
-        self._key = key  # None: read the environment at each call
+        self._key = key  # None: look it up at each call
         self.model = section.get("model") or ""
         self.api_key_env = section.get("api_key_env") or self.default_key_env
         self.base_url = (section.get("base_url") or self.default_base_url).rstrip("/")
@@ -38,7 +37,7 @@ class OpenAIBackend:
     def _call(self, system: str, user: str, max_tokens: int) -> str:
         if not self.model:
             raise BackendError(f"{self.label}: set [{self.name}] model in config.toml")
-        key = (self._key or os.environ.get(self.api_key_env) or "").strip()
+        key = self._key or api_key(self.api_key_env)
         if not key:
             raise BackendError(f"{self.label}: {self.api_key_env} is not set. "
                                f"Put {self.api_key_env}=... in {env_file_path()}")

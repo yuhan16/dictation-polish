@@ -8,9 +8,9 @@ import subprocess
 import threading
 import time
 from ctypes import wintypes
-from typing import Any, Callable, Hashable
+from typing import Any, Hashable
 
-from .base import BasePlatform, Clipboard, HotkeyListener, autostart_command
+from .base import BasePlatform, Clipboard, autostart_command
 
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
@@ -90,16 +90,10 @@ class WindowsPlatform(BasePlatform):
     def foreground_window(self) -> Hashable:
         return self._u.GetForegroundWindow()
 
-    def _held(self) -> set[str]:
+    def held_modifiers(self) -> set[str]:
         return {name for name, vk in (("shift", VK_SHIFT), ("ctrl", VK_CONTROL), ("alt", VK_MENU),
                                       ("cmd", VK_LWIN), ("cmd", VK_RWIN))
                 if self._u.GetAsyncKeyState(vk) & 0x8000}
-
-    def modifiers_down(self) -> bool:
-        return bool(self._held())
-
-    def make_hotkey(self, spec: str, callback: Callable[[], None]) -> HotkeyListener:
-        return HotkeyListener(spec, callback, self._held)
 
     def mouse_down(self) -> bool:  # type: ignore[override]
         # 0x8000: down now; 0x0001: pressed since the last call, so a quick click isn't missed.

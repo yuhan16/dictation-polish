@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import os
 import sys
 import threading
 import time
@@ -60,7 +59,8 @@ def _check_config(r: Report) -> cfgmod.Config | None:
         r.add(OK, ".env file", ", ".join(found) or f"none at {cfgmod.env_file_path()}")
         r.add(OK if section.get("model") else FAIL, f"{name} model", section.get("model") or "(empty)",
               f"set [{name}] model in config.toml")
-        r.add(OK if os.environ.get(env) else FAIL, "API key", f"{env} " + ("is set" if os.environ.get(env) else "is not set"),
+        has_key = bool(cfgmod.api_key(env))
+        r.add(OK if has_key else FAIL, "API key", f"{env} is {'set' if has_key else 'not set'}",
               f"set {env}, or put {env}=... in {cfgmod.env_file_path()}")
     r.add(OK, "backend", f"{name} {cfg.backend_model() or ''}".strip())
     return cfg
@@ -80,7 +80,9 @@ def _check_test_call(r: Report, cfg: cfgmod.Config) -> None:
 def _check_hotkey(r: Report, cfg: cfgmod.Config) -> None:
     from .platform.base import HotkeyListener
 
-    make = HotkeyListener
+    def make(spec, callback):
+        return HotkeyListener(spec, callback, set)
+
     if sys.platform == "darwin":
         from .platform.macos import CarbonHotkey as make
     try:

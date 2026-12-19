@@ -42,12 +42,13 @@ class BasePlatform:
     def foreground_window(self) -> Hashable:
         raise NotImplementedError
 
-    def modifiers_down(self) -> bool:
+    def held_modifiers(self) -> set[str]:
+        """Which of ctrl, alt, shift and cmd are physically down."""
         raise NotImplementedError
 
     def modifiers_released(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
-        while self.modifiers_down():
+        while self.held_modifiers():
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.02)
@@ -60,18 +61,18 @@ class BasePlatform:
         """Clip a borderless Tk toplevel to a rounded rectangle (best effort)."""
 
     def monitor_area(self, x: int, y: int) -> tuple[int, int, int, int] | None:
-        """(x, y, width, height) of the monitor that contains this point, or None.
+        """(x, y, width, height) of the monitor that contains this point, or None if none does.
 
         Tk only knows the whole X screen, which spans every monitor.
         """
-        return None
+        raise NotImplementedError
 
     # Set on systems where a menu can't grab clicks in other apps (Windows).
     mouse_down: Callable[[], bool] | None = None
 
     def make_hotkey(self, spec: str, callback: Callable[[], None]) -> Any:
         """A global hotkey with ``start()`` and ``stop()``."""
-        return HotkeyListener(spec, callback)
+        return HotkeyListener(spec, callback, self.held_modifiers)
 
     def missing_permission(self) -> str | None:
         """Why the OS would drop our keys, or None when all is well."""
@@ -152,6 +153,10 @@ def parse_hotkey(spec: str) -> tuple[frozenset[str], str]:
     return frozenset(mods), main
 
 
+# X11 names these keys differently while Shift is down, and pynput doesn't know the names.
+_X11_SHIFTED = {0xFFE7: "alt", 0xFFE8: "alt", 0xFE20: "tab"}  # Meta_L, Meta_R, ISO_Left_Tab
+
+
 def key_identity(key: Any) -> str | None:
     """Name a pynput key independent of held modifiers: 'j', '5', 'f9', or 'ctrl'/'alt'/...
 
@@ -173,6 +178,8 @@ def key_identity(key: Any) -> str | None:
         if vk is not None:
             if sys.platform == "win32" and (0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A):
                 return chr(vk).lower()
+            if vk in _X11_SHIFTED:
+                return _X11_SHIFTED[vk]
             if sys.platform.startswith("linux") and 0x20 < vk < 0x7F:
                 return chr(vk).lower()  # X11 keysym of a Latin key
         if key.char:
@@ -186,16 +193,15 @@ def key_identity(key: Any) -> str | None:
 class HotkeyListener:
     """Calls ``callback`` when exactly the configured modifiers plus the key are pressed (pynput).
 
-    ``really_held`` asks the OS which modifiers are down. Windows needs it: keys released on
-    the lock or Ctrl+Alt+Del screen never reach us, and would count as held forever.
+    ``held_modifiers`` asks the OS what is down now. Counting presses and releases ourselves goes
+    wrong: keys released on the Windows lock screen never reach us, and X11 gives Alt another
+    name while Shift is down.
     """
 
-    def __init__(self, spec: str, callback: Callable[[], None],
-                 really_held: Callable[[], set[str]] | None = None):
+    def __init__(self, spec: str, callback: Callable[[], None], held_modifiers: Callable[[], set[str]]):
         self.mods, self.main = parse_hotkey(spec)
         self.callback = callback
-        self.really_held = really_held
-        self.held: set[str] = set()
+        self.held_modifiers = held_modifiers
         self._fired = False  # a held key repeats, and a second trigger would cancel the first
         self._listener = None
 
@@ -213,22 +219,15 @@ class HotkeyListener:
     def _on_press(self, key: Any) -> None:
         ident = key_identity(key)
         if ident in MODIFIER_NAMES:
-            self.held.add(ident)
             self._fired = False
-            return
-        if ident != self.main or self._fired:
-            return
-        if self.really_held:
-            self.held &= self.really_held()
-        if self.held == self.mods:
-            self._fired = True
+        elif ident == self.main and not self._fired:
             try:
-                self.callback()
+                if self.held_modifiers() == self.mods:
+                    self._fired = True
+                    self.callback()
             except Exception:
                 log.exception("hotkey callback failed")
 
     def _on_release(self, key: Any) -> None:
-        ident = key_identity(key)
-        if ident in MODIFIER_NAMES:
-            self.held.discard(ident)
+        if key_identity(key) in MODIFIER_NAMES:
             self._fired = False

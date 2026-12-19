@@ -14,14 +14,13 @@ def log_dir() -> Path:
     return config.config_dir() / "logs"
 
 
-def setup(level: str = "info", to_stderr: bool = False) -> Path:
+def setup(level: str = "info", to_stderr: bool = False, name: str = "dictation-polish.log") -> None:
     directory = log_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / "dictation-polish.log"
     root = logging.getLogger()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    handler = logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3,
+    handler = logging.handlers.RotatingFileHandler(directory / name, maxBytes=1_000_000, backupCount=3,
                                                    encoding="utf-8")
     handler.setFormatter(fmt)
     root.addHandler(handler)
@@ -29,4 +28,3 @@ def setup(level: str = "info", to_stderr: bool = False) -> Path:
         stream = logging.StreamHandler()
         stream.setFormatter(fmt)
         root.addHandler(stream)
-    return path

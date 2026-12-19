@@ -79,6 +79,8 @@ def icon_photo(widget: tk.Misc, name: str, size: int, bg: str, fg: str, frame: i
         photo.put(" ".join("{" + " ".join(icons.blend(bg, fg, c) for c in row) + "}" for row in rows))
         _photos[key] = photo
     return photo
+
+
 _glyphs: dict[str, bool] = {}
 
 
@@ -119,6 +121,8 @@ class TkApp:
         self.root = tk.Tk()
         self.root.withdraw()
         self.root.title("dictation-polish")
+        # Tk prints errors in event handlers to stderr, which goes nowhere in the background.
+        self.root.report_callback_exception = lambda *exc: log.error("UI callback failed", exc_info=exc)
         self._main_thread = threading.get_ident()
         self._queue: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
         self.root.after(POLL_MS, self._drain)
@@ -270,7 +274,7 @@ class FloatingButton:
         win.bind("<Leave>", lambda e: self._set_hover(False))
 
         win.update_idletasks()
-        x, y = position if position and self._on_screen(*position) else self._default_position()
+        x, y = position if position and self._area(*position) else self._default_position()
         win.geometry(f"+{x}+{y}")
         win.deiconify()
         win.update_idletasks()
@@ -283,23 +287,22 @@ class FloatingButton:
         self._moved = False
 
     def _area(self, x: int, y: int) -> tuple[int, int, int, int] | None:
-        """The monitor around a button at this position."""
-        if not self.monitor_area:
-            return None
-        try:
-            return self.monitor_area(x + self.width // 2, y + self.height // 2)
-        except Exception:
-            log.exception("could not find the button's monitor")
-            return None
+        """The monitor that shows a button at this position; None if none does."""
+        return self._monitor(x + self.width // 2, y + self.height // 2)
 
-    def _on_screen(self, x: int, y: int) -> bool:
-        """False when the monitor the button was on is gone."""
-        ax, ay, aw, ah = self._area(x, y) or (0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight())
-        return ax <= x + self.width // 2 < ax + aw and ay <= y + self.height // 2 < ay + ah
+    def _monitor(self, x: int, y: int) -> tuple[int, int, int, int] | None:
+        if self.monitor_area:
+            try:
+                return self.monitor_area(x, y)
+            except Exception:
+                log.exception("could not list the monitors")
+        return (0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight())
 
     def _default_position(self) -> tuple[int, int]:
-        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
-        return sw - self.width - 40, sh - self.height - 90
+        """Bottom right of the monitor with the pointer: the whole screen's corner may be on none."""
+        x, y, w, h = (self._monitor(*self.win.winfo_pointerxy())
+                      or (0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight()))
+        return x + w - self.width - 40, y + h - self.height - 90
 
     def _reshape(self) -> None:
         """Cut the rounded corners (the size is fixed, so normally once)."""
@@ -413,7 +416,7 @@ class FloatingButton:
 
     def show(self) -> None:
         def apply() -> None:
-            if not self._on_screen(self.win.winfo_x(), self.win.winfo_y()):
+            if not self._area(self.win.winfo_x(), self.win.winfo_y()):
                 self.win.geometry("+{}+{}".format(*self._default_position()))
                 self.win.update_idletasks()  # the first lift() drops a move that is still pending
             self.win.deiconify()

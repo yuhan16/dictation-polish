@@ -13,8 +13,7 @@ from dictation_polish.settings import Check, SettingsError
 @pytest.fixture(autouse=True)
 def no_keys(monkeypatch):
     for name in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
-        monkeypatch.setenv(name, "")  # so monkeypatch restores whatever the test leaves behind
-    monkeypatch.setattr(config, "_from_env_file", {})
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -25,10 +24,9 @@ def cfg(isolated_config_dir):
 def test_key_is_saved_privately_and_other_lines_stay(cfg, isolated_config_dir):
     env = isolated_config_dir / ".env"
     env.write_text("# mine\nOTHER=1\nOPENAI_API_KEY=old\nOPENAI_API_KEY=older\n", encoding="utf-8")
-    config.load_env_file()
     settings.set_key(cfg, "openai", "  sk-new-key-abcd\n")
     assert env.read_text("utf-8") == "# mine\nOTHER=1\nOPENAI_API_KEY=sk-new-key-abcd\n"
-    assert os.environ["OPENAI_API_KEY"] == "sk-new-key-abcd"
+    assert config.api_key("OPENAI_API_KEY") == "sk-new-key-abcd"
     if sys.platform != "win32":
         assert env.stat().st_mode & 0o777 == 0o600
     info = settings.key_info(cfg, "openai")
@@ -36,7 +34,6 @@ def test_key_is_saved_privately_and_other_lines_stay(cfg, isolated_config_dir):
     settings.remove_key(cfg, "openai")
     assert env.read_text("utf-8") == "# mine\nOTHER=1\n"
     assert not settings.key_info(cfg, "openai")
-    os.environ.pop("OTHER", None)
 
 
 def test_key_exported_in_a_shell_can_also_be_saved(cfg, monkeypatch):
@@ -53,14 +50,6 @@ def test_key_exported_in_a_shell_can_also_be_saved(cfg, monkeypatch):
     assert "OPENAI_API_KEY=sk-saved" in config.env_file_path().read_text("utf-8")
     settings.remove_key(cfg, "openai")
     assert not settings.key_info(cfg, "openai").saved
-
-
-def test_saved_keys_are_not_passed_to_child_processes(cfg, monkeypatch):
-    # The child would take them for system environment variables.
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-from-the-system")
-    settings.set_key(cfg, "openai", "sk-saved-in-file")
-    env = config.child_env()
-    assert "OPENAI_API_KEY" not in env and env["DEEPSEEK_API_KEY"] == "sk-from-the-system"
 
 
 @pytest.mark.parametrize("bad", ["", "  ", "two words", "sk-键"])
@@ -237,10 +226,27 @@ def test_polish_reads_piped_bytes(cfg, monkeypatch, encoding):
     config.update_config_file(cfg.path, None, "backend", "dummy")
     config.update_config_file(cfg.path, "dummy", "delay_s", 0)
     out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("嗯，这样不对".encode(encoding)), encoding=encoding))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("嗯，这样不对✅".encode(encoding, "ignore")), encoding=encoding))
     monkeypatch.setattr(sys, "stdout", out)
     assert cli.main(["polish"]) == 0
-    assert out.buffer.getvalue().decode(encoding).strip() == "这样不对"
+    assert out.buffer.getvalue().decode(encoding).strip() == ("这样不对✅" if encoding == "utf-8" else "这样不对")
+
+
+def test_answer_outside_the_code_page_is_not_lost(cfg, monkeypatch):
+    from dictation_polish import backends
+
+    fake = type("Fake", (), {"polish": lambda self, text, cancel: "好 ✅"})
+    monkeypatch.setattr(backends, "create", lambda name, c: fake())
+    out = io.TextIOWrapper(io.BytesIO(), encoding="gbk")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("这样不对".encode("gbk")), encoding="gbk"))
+    monkeypatch.setattr(sys, "stdout", out)
+    assert cli.main(["polish"]) == 0
+    assert out.buffer.getvalue().decode("gbk").strip() == "好 ?"
+
+
+def test_bench_names_a_missing_folder(capsys):
+    assert cli.main(["bench", "/no/such/folder"]) == 1
+    assert "no such folder" in capsys.readouterr().err
 
 
 def test_unreadable_env_file_is_explained(isolated_config_dir, capsys):
@@ -281,10 +287,54 @@ def test_window_keeps_the_other_key_while_one_is_tested(window, monkeypatch):
         entry.insert(0, key)
     window.save_key("openai", "sk-one")
     assert [e.get() for e in _entries(window.body)] == ["sk-two"]  # OpenAI shows "Testing…"
+    window.save_key("deepseek", "sk-two")  # both can run at the same time
+    assert window.busy == {"openai", "deepseek"}
     assert wait_until(lambda: window.app.root.update() or not window.busy)
     assert [e.get() for e in _entries(window.body)] == ["sk-one", "sk-two"]
     window.store_key("openai", "sk-one")
     assert [e.get() for e in _entries(window.body)] == ["sk-two"]
+
+
+def _texts(widget):
+    import tkinter as tk
+
+    found = [widget["text"]] if isinstance(widget, tk.Label) else []
+    return found + [t for c in widget.winfo_children() for t in _texts(c)]
+
+
+def test_window_follows_changes_made_elsewhere(window):
+    from dictation_polish.ui import settings_window
+
+    settings.set_key(config.load(), "openai", "sk-from-the-cli-1234")
+    settings.set_model(config.load(), "openai", "gpt-6.3-astra")
+    settings_window._raise_file().touch()  # "Settings…" clicked again
+    window.watch_raise()
+    assert any("1234" in t for t in _texts(window.body))
+    window.go("Models")
+    assert window.cfg.backend_model() == "gpt-6.3-astra"
+
+
+def test_window_explains_a_broken_file_and_recovers(window):
+    good = config.config_path().read_text("utf-8")
+    config.config_path().write_text("backend = \n", encoding="utf-8")
+    window.render()
+    assert any("config.toml" in t for t in _texts(window.body)) and "Try again" in _texts(window.body)
+    config.config_path().write_text(good, encoding="utf-8")
+    config.env_file_path().write_text("OPENAI_API_KEY=x", encoding="utf-16")
+    window.render()
+    assert any("not UTF-8" in t for t in _texts(window.body))
+    config.env_file_path().unlink()
+    window.render()
+    assert len(_entries(window.body)) == 2
+
+
+def test_hotkey_box_keeps_a_refused_hotkey(window):
+    window.go("General")
+    box = _entries(window.body)[0]
+    box.delete(0, "end")
+    box.insert(0, "Ctrl+Banana")
+    window.render()
+    assert _entries(window.body)[0].get() == "Ctrl+Banana"
 
 
 def test_window_draws_every_section(window):

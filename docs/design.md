@@ -138,7 +138,7 @@ class Platform(Protocol):
 实现说明：
 - **macOS 不用 pynput**（2026-12-19）：它的监听器在后台线程读取键盘布局（`TISGetInputSourceProperty`），在运行 AppKit 事件循环的进程里可能崩溃。`RegisterEventHotKey` 不需要「输入监控」权限，还会拦住按键（否则 Cmd+Option+J 会在 Chrome 里打开控制台）。按键用 Quartz 事件发送。键位编号对应键盘上的位置，所以每次发送前在主线程读取当前键盘布局（`UCKeyTranslate`）：按美式键位发送的话，法语键盘上的 Cmd+A 会变成 Cmd+Q，退出前台应用。读取失败时退回美式键位。
 - **模拟按键**：Windows 用 `pynput`，macOS 用 Quartz。Linux 直接用 python-xlib 的 XTest 扩展，按键盘自己的 keycode 发送。原因：pynput 的 X11 控制器发送按键时会改写键盘映射，GTK4 应用（如 gnome-text-editor）会丢弃这些事件；直接 XTest 在 Tk、GTK3、GTK4 中都能用（已在开发机上验证）。
-- **热键匹配**：不用 `pynput.GlobalHotKeys`。它按字符匹配，而按住修饰键时字符会变：例如 Windows 上 Ctrl+J 报告为 `'\n'`。我们自己的 `HotkeyListener` 用虚拟键码识别字母和数字，并要求按下的修饰键集合与配置完全一致（多按 Shift 不会触发）。按住热键时系统会重复发送按键，只有第一次算触发，否则会取消刚开始的润色。在 Windows 上，触发前还会用 `GetAsyncKeyState` 核对修饰键：在 Ctrl+Alt+Del 或锁屏界面松开的键，监听器收不到。
+- **热键匹配**：不用 `pynput.GlobalHotKeys`。它按字符匹配，而按住修饰键时字符会变：例如 Windows 上 Ctrl+J 报告为 `'\n'`。我们自己的 `HotkeyListener` 用虚拟键码识别字母和数字，并要求按下的修饰键集合与配置完全一致（多按 Shift 不会触发）。按住热键时系统会重复发送按键，只有第一次算触发，否则会取消刚开始的润色。修饰键不靠监听器自己记录，而是触发时直接查询系统：在 Windows 的锁屏界面松开的键，监听器收不到；X11 上按住 Shift 时，Alt 会报告为另一个键（Meta_L）。
 - **修饰键检测**：每个系统直接查询物理按键状态（Linux：`XQueryKeymap`；Windows：`GetAsyncKeyState`；macOS：`CGEventSourceFlagsState`）。
 
 ### 6.2 各系统说明
@@ -156,8 +156,9 @@ class Platform(Protocol):
 
 1. **每个系统上不抢焦点的按钮。** 这是按钮流程的核心。如果某个系统上做不到，退路：该系统只用热键。
    - Linux（GNOME/X11）：已验证。点击按钮后测试窗口仍在前台，流程正常粘贴。
-   - Windows：`scripts/proto_focus_free_windows.py`，有两种变体（只设扩展样式；再加上对 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`）。
-   - macOS：`scripts/proto_focus_free_macos.py`（非激活 `NSPanel`）。
+   - Windows：已可用，只设扩展样式。如果某台机器上点击仍会抢焦点，再对 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。用 `doctor --interactive` 检查。
+   - macOS：非激活 `NSPanel`，待在 Mac 上确认。
+   - 早期的两个原型脚本（`scripts/`）已于 2026-12-19 删除，正式程序已经覆盖。
 2. **macOS 用 AppKit 写 UI。** 在一个进程里同时跑 Tk 和 Cocoa 事件循环不可靠，所以 macOS 有自己的小 `ui/macos_ui.py`（面板按钮、菜单、结果窗口），完全不用 Tk。controller 和 core 共用。
 3. **时序。** 有些应用（Electron、浏览器）在模拟按键和读取剪贴板之间需要短暂延迟。延迟值放在配置里，有合理的默认值。
 
@@ -181,7 +182,7 @@ class Platform(Protocol):
 
 **结果窗口**
 - 普通窗口，可以获取焦点（此时不会再粘贴任何东西）。
-- 显示弹出的原因（「window changed」「text changed」「result looked suspicious」），只读文本框中的润色结果，以及按钮：Copy、Copy original、Close。
+- 显示弹出的原因（「window changed」「text changed」「modifier keys were held down」「result looked suspicious」），只读文本框中的润色结果，以及按钮：Copy、Copy original、Close。
 
 **设置窗口**（2026-12-19，`ui/settings_window.py`）
 - 一个窗口，左侧是分区（参考 Notion）：API keys、Models、General。以后新增设置只需要加一个分区。
@@ -191,7 +192,7 @@ class Platform(Protocol):
 - 模型：内置模型（gpt-6.2-sol、gpt-6.3-astra、deepseek-flash）只能隐藏，添加的模型可以删除；正在使用的不能隐藏或删除。列表存在 `config.toml` 各服务商部分的 `extra_models` 和 `hidden_models`。添加前用一次很小的请求测试；不接受 `reasoning_effort` 的旧模型会自动去掉这个参数重试。
 - 开关和模型选择立即生效，只有 API key、热键和添加模型需要按按钮。
 - 还没有任何 key 时，程序启动后自动打开这个窗口；右键菜单里没有 key 的服务商显示「Add API key…」。
-- 从程序启动子进程时，会先去掉来自 `.env` 的变量（`config.child_env`），否则子进程会把它们当成系统环境变量。
+- 页面每次重画都重新读取配置文件和 `.env`，所以在菜单或命令行里做的修改会反映出来。文件无法读取时，窗口里直接显示原因。窗口有自己的日志 `settings.log`；它启动失败时，按钮会显示「Failed」。
 
 **提示**：「nothing to polish」和错误只在按钮上短暂改变文字，v1 不使用系统通知。实现说明：错误在按钮上显示约 5 秒（截断到 48 个字符），完整信息写入日志和右键菜单。
 
@@ -230,7 +231,7 @@ class Backend(Protocol):
 
 Key 从 `OPENAI_API_KEY` 读取，或从配置中指定名称的环境变量读取。Key 永远不写入配置文件或日志。
 
-实现说明：程序通常在登录时自启动，拿不到 shell 里 export 的变量，所以启动时还会读取配置文件夹中的 `.env`（macOS 上还会读取 `~/.config/dictation-polish/.env`；`KEY=value` 格式，权限应为 600）。已经存在的环境变量优先，不会被 `.env` 覆盖。
+实现说明：程序通常在登录时自启动，拿不到 shell 里 export 的变量，所以还会读取配置文件夹中的 `.env`。每次请求时才读取，不复制到程序的环境变量里，修改后不用重启（macOS 上还会读取 `~/.config/dictation-polish/.env`；`KEY=value` 格式，权限应为 600）。已经存在的环境变量优先，不会被 `.env` 覆盖。
 
 ### 8.3 请求
 
@@ -374,9 +375,6 @@ dictation-polish/
   docs/
     design.md                  # 本文档
     manual-test.md
-  scripts/
-    proto_focus_free_windows.py
-    proto_focus_free_macos.py
   src/dictation_polish/
     __main__.py
     cli.py
@@ -445,8 +443,6 @@ dictation-polishw = "dictation_polish.cli:main"
 | M5 | macOS 平台 + AppKit UI、`doctor` 中的权限检查、LaunchAgent | **macOS，由我测试** | 已写（2026-12-19），未在 Mac 上运行 |
 | M6 | 术语表、菜单、README、手动检查清单；精简 my-skills 中的 `voice-to-prompt` | 全部 | 术语表、菜单（OpenAI 和 DeepSeek 模型）、README、清单已完成；`voice-to-prompt` 未改 |
 
-尽早做不抢焦点按钮的原型（M3 期间，并为 Windows 和 macOS 各写一个我能在 M4/M5 之前运行的小脚本），因为按钮流程依赖它。
-
 ## 16. 之后对 my-skills 的修改
 
 - `skills/voice-to-prompt`：删除七个 Windows/Codex 脚本和 SKILL.md 中的 Windows 部分。保留一个简短的 skill：润色规则（用于清理粘贴到聊天里的文字）和指向 dictation-polish 的说明。可能重命名。
@@ -460,6 +456,6 @@ dictation-polishw = "dictation_polish.cli:main"
 | 热键 | Ctrl+Alt+J / Cmd+Option+J | 与某个应用冲突时 |
 | 长草稿的格式 | 列表；说话人说了目标或主题时才有开头句 | 如果我觉得列表没用；可加 `style = clean` 设置关闭 |
 | Windows 热键用 `pynput` 还是 `RegisterHotKey` | `pynput` | 如果热键漏到应用里并触发了什么 |
-| Windows 不抢焦点的实现 | 只设扩展样式 | 原型脚本显示需要处理 `WM_MOUSEACTIVATE` 时 |
+| Windows 不抢焦点的实现 | 只设扩展样式 | `doctor --interactive` 显示点击会抢焦点时 |
 | Wayland 支持 | 无 | 如果某台听写机器使用 Wayland |
 | 恢复非文本剪贴板 | 否 | 如果丢失复制的图片变得烦人 |

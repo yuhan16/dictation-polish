@@ -79,13 +79,11 @@ def key_name(cfg: Config, name: str) -> str:
 
 def key_info(cfg: Config, name: str) -> KeyInfo:
     env = key_name(cfg, name)
-    value = os.environ.get(env)
+    value, saved = cfgmod.api_key(env), bool(cfgmod.saved_key(env))
     if not value:
         return KeyInfo("none")
     hint = "…" + value[-4:] if len(value) >= 12 else ""
-    if cfgmod.key_is_from_file(env):
-        return KeyInfo("file", hint, saved=True)
-    return KeyInfo("environment", hint, saved=cfgmod.env_file_has(env))
+    return KeyInfo("environment" if os.environ.get(env, "").strip() else "file", hint, saved)
 
 
 def environment_note(cfg: Config, name: str) -> str:

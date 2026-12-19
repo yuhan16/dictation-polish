@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import threading
 import time
 from pathlib import Path
 
-from . import __version__, config as cfgmod, instance, launch
+from . import __version__, config as cfgmod, instance, launch, logsetup, settings
 
 START_WAIT_S = 10.0
 
@@ -70,8 +71,6 @@ def _load_cfg(args: argparse.Namespace) -> cfgmod.Config:
     model = getattr(args, "model", None)
     if model:
         if not backend:
-            from . import settings
-
             cfg.backend = settings.backend_for_model(cfg, model)
         cfg.backend_section()["model"] = model
     return cfg
@@ -88,7 +87,7 @@ def _read_stdin() -> str:
         encoding = sys.stdin.encoding
         text = data.decode(encoding)
     if sys.stdout is not None and not sys.stdout.isatty():
-        sys.stdout.reconfigure(encoding=encoding)  # type: ignore[union-attr]
+        sys.stdout.reconfigure(encoding=encoding, errors="replace")  # type: ignore[union-attr]
     return text
 
 
@@ -134,6 +133,9 @@ def cmd_bench(args: argparse.Namespace) -> int:
     if bad:
         _err(f"unknown backend(s): {', '.join(bad)}")
         return 1
+    if not Path(args.samples_dir).is_dir():
+        _err(f"no such folder: {args.samples_dir}")
+        return 1
     out = Path(args.out) if args.out else Path("bench-out")
     return bench.run(Path(args.samples_dir), names, args.runs, out, cfg, echo=_out)
 
@@ -152,26 +154,29 @@ def cmd_autostart(args: argparse.Namespace) -> int:
 
 
 def cmd_settings(args: argparse.Namespace) -> int:
+    logsetup.setup(name="settings.log")  # started from the menu, stderr goes nowhere
     try:
         import tkinter
 
         from .ui import settings_window
     except ImportError as e:
-        _err(f"error: the settings window needs tkinter ({e}). "
-             "Use the commands instead: dictation-polish config --help")
-        return 1
+        return _settings_failed(f"the settings window needs tkinter ({e}). "
+                                "Use the commands instead: dictation-polish config --help")
     try:
         return settings_window.run()
     except tkinter.TclError as e:
-        _err(f"error: can't open a window: {e}")
-        return 1
+        return _settings_failed(f"can't open a window: {e}")
+
+
+def _settings_failed(message: str) -> int:
+    logging.getLogger(__name__).error("%s", message)
+    _err(f"error: {message}")
+    return 1
 
 
 # --- config ... -------------------------------------------------------------------
 
 def cmd_config(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg = cfgmod.load()
     custom = cfgmod.config_dir() / "polish.md"
     is_custom = custom.is_file() and cfgmod.read_text(custom).strip()
@@ -192,8 +197,6 @@ def cmd_config(args: argparse.Namespace) -> int:
 
 
 def _describe_key(cfg: cfgmod.Config, name: str) -> str:
-    from . import settings
-
     info = settings.key_info(cfg, name)
     if info.source == "none":
         return "no key"
@@ -202,8 +205,6 @@ def _describe_key(cfg: cfgmod.Config, name: str) -> str:
 
 def _changed(message: str) -> int:
     """Print what was done and pass it on to a running app."""
-    from . import settings
-
     _out(message)
     reply = settings.apply()
     if reply not in (None, "ok"):
@@ -212,8 +213,6 @@ def _changed(message: str) -> int:
 
 
 def cmd_set_api(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg, p = cfgmod.load(), settings.provider(args.provider)
     if sys.stdin.isatty():
         import getpass
@@ -239,16 +238,12 @@ def cmd_set_api(args: argparse.Namespace) -> int:
 
 
 def cmd_remove_api(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg, p = cfgmod.load(), settings.provider(args.provider)
     settings.remove_key(cfg, p.name)
     return _changed(f"{p.title} key removed.")
 
 
 def cmd_check_api(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg = cfgmod.load()
     names = [settings.provider(args.provider).name] if args.provider else list(settings.PROVIDERS)
     working = 0
@@ -265,8 +260,6 @@ def cmd_check_api(args: argparse.Namespace) -> int:
 
 
 def cmd_models(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg = cfgmod.load()
     for name, p in settings.PROVIDERS.items():
         _out(p.title + ("" if settings.key_info(cfg, name) else " (no key)"))
@@ -277,8 +270,6 @@ def cmd_models(args: argparse.Namespace) -> int:
 
 
 def cmd_set_model(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg = cfgmod.load()
     name = settings.find_model(cfg, args.model)
     settings.set_model(cfg, name, args.model)
@@ -289,8 +280,6 @@ def cmd_set_model(args: argparse.Namespace) -> int:
 
 
 def cmd_add_model(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg, p = cfgmod.load(), settings.provider(args.provider)
     if not args.no_check:
         result = settings.check(cfg, p.name, model=args.model)
@@ -302,8 +291,6 @@ def cmd_add_model(args: argparse.Namespace) -> int:
 
 
 def cmd_remove_model(args: argparse.Namespace) -> int:
-    from . import settings
-
     cfg = cfgmod.load()
     name = settings.find_model(cfg, args.model)
     done = settings.remove_model(cfg, name, args.model)
@@ -382,15 +369,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         args = parser.parse_args(["run", *(argv or [])])
-    from .settings import SettingsError
-
     try:
-        cfgmod.load_env_file()  # API keys for apps started at login
         return args.func(args)
     except cfgmod.ConfigError as e:
         _err(f"config error: {e}")
         return 1
-    except SettingsError as e:
+    except settings.SettingsError as e:
         _err(f"error: {e}")
         return 1
     except KeyboardInterrupt:

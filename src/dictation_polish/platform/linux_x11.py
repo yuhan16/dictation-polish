@@ -12,10 +12,12 @@ from typing import Any, Hashable
 
 from .base import BasePlatform, Clipboard, autostart_command, rounded_rect_rows
 
-_MODIFIER_KEYSYMS = (
-    "Control_L", "Control_R", "Alt_L", "Alt_R", "Shift_L", "Shift_R",
-    "Super_L", "Super_R", "Meta_L", "Meta_R", "ISO_Level3_Shift",
-)
+_MODIFIER_KEYSYMS = {
+    "ctrl": ("Control_L", "Control_R"),
+    "alt": ("Alt_L", "Alt_R", "Meta_L", "Meta_R", "ISO_Level3_Shift"),
+    "shift": ("Shift_L", "Shift_R"),
+    "cmd": ("Super_L", "Super_R"),
+}
 
 
 class XTestKeys:
@@ -62,12 +64,10 @@ class LinuxX11Platform(BasePlatform):
         super().__init__(clipboard, XTestKeys(self._display, self._lock, key_delay))
         self._root = self._display.screen().root
         self._active_atom = self._display.intern_atom("_NET_ACTIVE_WINDOW")
-        codes: set[int] = set()
-        for name in _MODIFIER_KEYSYMS:
-            keysym = XK.string_to_keysym(name)
-            if keysym:
-                codes.update(code for code, _ in self._display.keysym_to_keycodes(keysym))
-        self._modifier_codes = sorted(codes)
+        self._modifier_codes = {
+            name: {code for keysym in keysyms if (value := XK.string_to_keysym(keysym))
+                   for code, _ in self._display.keysym_to_keycodes(value)}
+            for name, keysyms in _MODIFIER_KEYSYMS.items()}
 
     def foreground_window(self) -> Hashable:
         from Xlib import X
@@ -76,10 +76,11 @@ class LinuxX11Platform(BasePlatform):
             prop = self._root.get_full_property(self._active_atom, X.AnyPropertyType)
         return int(prop.value[0]) if prop and len(prop.value) else None
 
-    def modifiers_down(self) -> bool:
+    def held_modifiers(self) -> set[str]:
         with self._lock:
             keymap = self._display.query_keymap()
-        return any(keymap[code // 8] & (1 << (code % 8)) for code in self._modifier_codes)
+        return {name for name, codes in self._modifier_codes.items()
+                if any(keymap[code // 8] & (1 << (code % 8)) for code in codes)}
 
     def is_foreground(self, tk_window: Any) -> bool:
         active = self.foreground_window()
@@ -128,12 +129,14 @@ class LinuxX11Platform(BasePlatform):
         """The monitor under a point, from RandR (1.5) monitor list."""
         try:
             with self._lock:
-                monitors = self._root.xrandr_get_monitors().monitors
+                monitors = [(m.x, m.y, m.width_in_pixels, m.height_in_pixels)
+                            for m in self._root.xrandr_get_monitors().monitors]
         except Exception:
-            return None
-        for m in monitors:
-            if m.x <= x < m.x + m.width_in_pixels and m.y <= y < m.y + m.height_in_pixels:
-                return (m.x, m.y, m.width_in_pixels, m.height_in_pixels)
+            monitors = []
+        screen = self._display.screen()  # all monitors together, when RandR can't list them
+        for mx, my, mw, mh in monitors or [(0, 0, screen.width_in_pixels, screen.height_in_pixels)]:
+            if mx <= x < mx + mw and my <= y < my + mh:
+                return (mx, my, mw, mh)
         return None
 
     def round_corners(self, window: Any, radius: int) -> None:

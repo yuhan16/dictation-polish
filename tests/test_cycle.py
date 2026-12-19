@@ -275,3 +275,37 @@ def test_failed_clipboard_read_is_not_an_empty_selection():
     assert (r.outcome, r.mode) == (Outcome.PASTED, Mode.SELECTION)
     assert p.text == "Intro. Do X. Outro."
     assert "select_all" not in p.log
+
+
+@pytest.mark.parametrize("held_at", [2, 3])  # before the second copy, and before the paste
+def test_keys_held_after_the_answer(held_at):
+    """Our Ctrl+C and Ctrl+V would become other shortcuts."""
+    class Held(FakePlatform):
+        asked = 0
+
+        def modifiers_released(self, timeout):
+            self.asked += 1
+            return self.asked < held_at
+
+    p = Held("um hello")
+    r = run(p, FakeBackend("Hello."))
+    assert r.outcome is Outcome.NOT_RELEASED and r.outcome.shows_result
+    assert (p.text, p.clipboard, p.paste_count) == ("um hello", "old clipboard", 0)
+    assert p.log.count("copy") == held_at
+
+
+def test_cancel_while_waiting_for_the_keys():
+    cancel = threading.Event()
+
+    class Cancelling(FakePlatform):
+        asked = 0
+
+        def modifiers_released(self, timeout):
+            self.asked += 1
+            if self.asked == 2:
+                cancel.set()
+            return True
+
+    p = Cancelling("um hello")
+    assert run(p, FakeBackend("Hello."), cancel=cancel).outcome is Outcome.CANCELLED
+    assert p.paste_count == 0

@@ -1,3 +1,4 @@
+import os
 import sys
 import tomllib
 
@@ -29,6 +30,11 @@ def test_sections_of_removed_backends_are_ignored():
     assert cfg.backend == "openai"
 
 
+def test_removed_backend_falls_back_to_openai():
+    """The commands and the window that can change it must still start."""
+    assert config.from_dict({"backend": "claude-cli"}).backend == "openai"
+
+
 def test_partial_config_merges_with_defaults(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('backend = "dummy"\n[timing]\ncopy_wait = 500\n', encoding="utf-8")
@@ -39,7 +45,7 @@ def test_partial_config_merges_with_defaults(tmp_path):
     assert cfg.backend_model("openai") == "gpt-6.2-sol"
 
 
-@pytest.mark.parametrize("name", ["gpt", "codex-cli"])
+@pytest.mark.parametrize("name", ["gpt", "anthropic"])
 def test_unknown_backend_rejected(tmp_path, name):
     p = tmp_path / "c.toml"
     p.write_text(f'backend = "{name}"\n', encoding="utf-8")
@@ -111,29 +117,23 @@ BAD-KEY=1
     }
 
 
-def test_load_env_file_does_not_override(isolated_config_dir, monkeypatch):
+def test_parse_env_quotes_and_comments():
+    text = 'A="sk-a"  # work key\nB=\'x # y\'\nC="open\nD=\n'
+    assert config.parse_env_file(text) == {"A": "sk-a", "B": "x # y", "C": '"open', "D": ""}
+
+
+def test_api_key_prefers_the_environment(isolated_config_dir, monkeypatch):
+    monkeypatch.delenv("DP_TEST_A", raising=False)
+    assert config.api_key("DP_TEST_A") == ""  # no file at all
     isolated_config_dir.mkdir(parents=True)
-    (isolated_config_dir / ".env").write_text("DP_TEST_A=from-file\nDP_TEST_B=from-file\n")
+    env = isolated_config_dir / ".env"
+    env.write_text("DP_TEST_A=from-file\n", encoding="utf-8-sig")
+    assert config.api_key("DP_TEST_A") == "from-file"
+    assert "DP_TEST_A" not in os.environ  # child processes must not take it for a system variable
+    env.write_text("DP_TEST_A=edited\n", encoding="utf-8")
+    assert config.api_key("DP_TEST_A") == "edited"  # no restart needed
     monkeypatch.setenv("DP_TEST_A", "from-shell")
-    monkeypatch.delenv("DP_TEST_B", raising=False)
-    try:
-        assert config.load_env_file() == ["DP_TEST_B"]
-        import os
-        assert os.environ["DP_TEST_A"] == "from-shell"
-        assert os.environ["DP_TEST_B"] == "from-file"
-    finally:
-        monkeypatch.delenv("DP_TEST_B", raising=False)
-
-
-def test_load_env_file_missing_is_fine(isolated_config_dir):
-    assert config.load_env_file() == []
-
-
-def test_env_file_with_bom(tmp_path, monkeypatch):
-    monkeypatch.setenv("DP_TEST_BOM", "")
-    p = tmp_path / ".env"
-    p.write_text("DP_TEST_BOM=x\n", encoding="utf-8-sig")
-    assert config.load_env_file(p) == ["DP_TEST_BOM"]
+    assert (config.api_key("DP_TEST_A"), config.saved_key("DP_TEST_A")) == ("from-shell", "edited")
 
 
 def test_mac_also_reads_dot_config(tmp_path, monkeypatch):
@@ -141,12 +141,11 @@ def test_mac_also_reads_dot_config(tmp_path, monkeypatch):
     monkeypatch.setattr(config.Path, "home", lambda: tmp_path)
     assert len(config.env_file_candidates()) == 1  # DICTATION_POLISH_HOME is set: only that folder
     monkeypatch.delenv("DICTATION_POLISH_HOME")
-    monkeypatch.setenv("DP_TEST_MAC", "")
     main, fallback = config.env_file_candidates()
     assert main == tmp_path / "Library" / "Application Support" / "dictation-polish" / ".env"
     fallback.parent.mkdir(parents=True)
     fallback.write_text("DP_TEST_MAC=from-dot-config\n", encoding="utf-8")
-    assert config.load_env_file() == ["DP_TEST_MAC"]
+    assert config.saved_key("DP_TEST_MAC") == "from-dot-config"
 
 
 def test_set_value_replaces_a_list_over_several_lines():
@@ -171,12 +170,12 @@ def test_config_with_bom(tmp_path):
     assert config.load(p).backend == "deepseek"
 
 
-def test_files_that_are_not_utf8_are_named(tmp_path):
-    for name, read in (("c.toml", config.load), (".env", config.load_env_file)):
-        p = tmp_path / name
-        p.write_text("KEY=1\n", encoding="utf-16")  # what PowerShell 5 writes with >
+def test_files_that_are_not_utf8_are_named():
+    config.ensure_config_file()
+    for path, read in ((config.config_path(), config.load), (config.env_file_path(), lambda: config.saved_key("KEY"))):
+        path.write_text("KEY=1\n", encoding="utf-16")  # what PowerShell 5 writes with >
         with pytest.raises(config.ConfigError, match="not UTF-8"):
-            read(p)
+            read()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")

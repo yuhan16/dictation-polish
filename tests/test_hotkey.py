@@ -34,20 +34,53 @@ def test_key_identity_survives_modifier_mangled_chars():
         assert key_identity(KeyCode(vk=0x6A, char=None)) == "j"
 
 
-def test_listener_matches_exact_modifiers():
-    hits = []
-    hk = HotkeyListener("<ctrl>+<alt>+j", lambda: hits.append(1))
-    press, release = hk._on_press, hk._on_release
-    j = KeyCode(char="j")
+class Keyboard:
+    """Presses keys on a listener, and knows what is down like the OS does."""
 
-    press(Key.ctrl_l); press(Key.alt_l); press(j); release(j)
-    assert hits == [1]
-    press(Key.shift); press(j)  # extra modifier: no match
-    assert hits == [1]
-    release(Key.shift); release(Key.alt_l); press(j)  # missing Alt: no match
-    assert hits == [1]
-    release(Key.ctrl_l)
-    assert hk.held == set()
+    def __init__(self, spec):
+        self.hits, self.down = 0, set()
+        self.hk = HotkeyListener(spec, self.hit, lambda: set(self.down))
+
+    def hit(self):
+        self.hits += 1
+
+    def press(self, *keys):
+        for key in keys:
+            if key_identity(key) in ("ctrl", "alt", "shift", "cmd"):
+                self.down.add(key_identity(key))
+            self.hk._on_press(key)
+
+    def release(self, *keys):
+        for key in keys:
+            self.down.discard(key_identity(key))
+            self.hk._on_release(key)
+
+
+J = KeyCode(char="j")
+
+
+def test_listener_matches_exact_modifiers():
+    k = Keyboard("<ctrl>+<alt>+j")
+    k.press(Key.ctrl_l, Key.alt_l, J)
+    assert k.hits == 1
+    k.release(J)
+    k.press(Key.shift, J)  # extra modifier: no match
+    assert k.hits == 1
+    k.release(Key.shift, Key.alt_l)
+    k.press(J)  # missing Alt: no match
+    assert k.hits == 1
+
+
+def test_a_failing_callback_keeps_the_listener_alive():
+    def broken():
+        raise OSError("display gone")
+    HotkeyListener("<ctrl>+j", lambda: None, broken)._on_press(J)  # pynput would stop on an exception
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="X11 key names")
+def test_x11_names_while_shift_is_down():
+    assert key_identity(KeyCode(vk=0xFFE7)) == "alt"  # Meta_L
+    assert key_identity(KeyCode(vk=0xFE20)) == "tab"  # ISO_Left_Tab
 
 
 def test_parse_hotkey_aliases():
@@ -63,30 +96,27 @@ def test_named_keys_exist_everywhere():
 
 
 def test_holding_the_hotkey_fires_once():
-    hits = []
-    hk = HotkeyListener("<ctrl>+<alt>+j", lambda: hits.append(1))
-    j = KeyCode(char="j")
+    k = Keyboard("<ctrl>+<alt>+j")
     for _ in range(2):
-        hk._on_press(Key.ctrl_l); hk._on_press(Key.alt_l)
+        k.press(Key.ctrl_l, Key.alt_l)
         for _ in range(5):  # auto-repeat; X11 also reports a release each time
-            hk._on_press(j); hk._on_release(j)
-        hk._on_release(Key.ctrl_l); hk._on_release(Key.alt_l)
-    assert hits == [1, 1]
+            k.press(J)
+            k.release(J)
+        k.release(Key.ctrl_l, Key.alt_l)
+    assert k.hits == 2
 
 
 def test_modifiers_released_out_of_sight_do_not_count():
     """After Ctrl+Alt+Del on Windows we never see the releases."""
-    hits, down = [], {"ctrl", "alt"}
-    hk = HotkeyListener("<ctrl>+<alt>+j", lambda: hits.append(1), lambda: set(down))
-    j = KeyCode(char="j")
-    hk._on_press(Key.ctrl_l); hk._on_press(Key.alt_l)
-    down.clear()
-    hk._on_press(j)
-    assert hits == []
-    hk._on_press(Key.cmd)  # Win+L: locked, released on the lock screen
-    down.update({"ctrl", "alt"})
-    hk._on_press(Key.ctrl_l); hk._on_press(Key.alt_l); hk._on_press(j)
-    assert hits == [1]
+    k = Keyboard("<ctrl>+<alt>+j")
+    k.press(Key.ctrl_l, Key.alt_l)
+    k.down.clear()
+    k.press(J)
+    assert k.hits == 0
+    k.press(Key.cmd)  # Win+L: released on the lock screen
+    k.down.clear()
+    k.press(Key.ctrl_l, Key.alt_l, J)
+    assert k.hits == 1
 
 
 def test_carbon_hotkey_codes():

@@ -45,6 +45,7 @@ class MacApp:
 
     def __init__(self) -> None:
         self._main_thread = threading.get_ident()
+        self.quitting = False
         self.ns = NSApplication.sharedApplication()
         self.ns.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon
 
@@ -96,6 +97,7 @@ class MacApp:
 
     def quit(self) -> None:
         def stop() -> None:
+            self.quitting = True
             self.ns.stop_(None)
             # stop_ takes effect after the next event, so send one. (terminate_ would
             # exit the process without running our cleanup.)
@@ -459,6 +461,9 @@ class ResultWindow:
         alert.window().setLevel_(NSFloatingWindowLevel)
         app.ns.activateIgnoringOtherApps_(True)
         index = alert.runModal() - 1000  # NSAlertFirstButtonReturn
+        if app.quitting:  # stop_ only ended this alert's own event loop
+            app.quit()
+            return
         chosen = choices[index] if 0 <= index < len(choices) else None
         if chosen is not None:
             copy(chosen)

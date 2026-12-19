@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import config as cfgmod, instance, settings
+from ..platform import os_module
 from ..settings import PROVIDERS, SettingsError
 from .theme import THEME
 from .tk_ui import TkApp, display_text, icon_photo, ui_font, ui_scale
@@ -44,14 +45,14 @@ def _raise_file() -> Path:
 class SettingsWindow:
     def __init__(self, app: TkApp):
         self.app = app
-        self.cfg = cfgmod.load()
+        self.cfg: cfgmod.Config  # read again by every render()
         self.section = SECTIONS[0]
         self.replacing: str | None = None  # provider whose key is being replaced
         self.confirming: str | None = None  # provider whose Remove was clicked once
-        self.busy: str | None = None  # provider with a test running
+        self.busy: set[str] = set()  # providers with a test running
         self.failed: set[str] = set()  # providers whose new key failed its test
-        self.keys: dict[str, str] = {}  # text typed in the key boxes; drawing the page again must not lose it
-        self.drafts: dict[str, str] = {}  # the same for the add-model boxes
+        self.drafts: dict[str, str] = {}  # box -> text typed there; drawing the page again must not lose it
+        self.entries: dict[str, tk.Entry] = {}  # the boxes on the page
         self.notes: dict[str, tuple[str, str]] = {}  # where -> (kind, text)
 
         win = self.win = tk.Toplevel(app.root, bg=C["bg"])
@@ -125,16 +126,19 @@ class SettingsWindow:
             w.bind(event, lambda e: action())
         return w
 
-    def entry(self, parent: tk.Misc, hint: str, on_enter: Callable[[], None], secret: bool = False,
+    def entry(self, parent: tk.Misc, box: str, hint: str, on_enter: Callable[[], None], secret: bool = False,
               text: str = "") -> tk.Entry:
+        """A text box. ``box`` names it: what is typed there survives a ``render``."""
+        text = self.drafts.get(box, text)
         e = tk.Entry(parent, font=self.f, show="*" if secret else "", bg=C["field"], fg=C["fg"], relief="flat",
                      insertbackground=C["fg"], highlightthickness=self.px(1), highlightbackground=C["field_line"],
                      highlightcolor=C["focus"], bd=self.px(5))
-        e.insert(0, text)
         ghost = self.label(e, hint, "muted", bg=C["field"], cursor="xterm")
         ghost.bind("<Button-1>", lambda ev: e.focus_set())
 
-        def update(*_: Any) -> None:
+        def update(*changed: Any) -> None:
+            if changed:
+                self.drafts[box] = e.get()
             if e.get():
                 ghost.place_forget()
             else:
@@ -146,6 +150,7 @@ class SettingsWindow:
         var.trace_add("write", update)
         update()
         e.bind("<Return>", lambda ev: on_enter())
+        self.entries[box] = e
         return e
 
     def icon(self, parent: tk.Misc, name: str, color: str) -> tk.Label:
@@ -165,6 +170,9 @@ class SettingsWindow:
     # -- drawing ------------------------------------------------------------------------
 
     def render(self) -> None:
+        """Draw the page from the files as they are now: the menu and the CLI change them too."""
+        typing_in = next((box for box, e in self.entries.items() if e.winfo_exists() and e == self.win.focus_get()), "")
+        self.entries.clear()
         for w in (*self.side.winfo_children(), *self.body.winfo_children()):
             w.destroy()
         for name in SECTIONS:
@@ -177,13 +185,30 @@ class SettingsWindow:
             for event in ("<Button-1>", "<Return>", "<space>"):
                 item.bind(event, lambda e, n=name: self.go(n))
         self.label(self.body, self.section, font=self.f_title).pack(fill="x")
-        {"API keys": self.draw_keys, "Models": self.draw_models, "General": self.draw_general}[self.section]()
+        try:
+            self.cfg = cfgmod.load()
+            {"API keys": self.draw_keys, "Models": self.draw_models, "General": self.draw_general}[self.section]()
+        except cfgmod.ConfigError as e:
+            self.draw_problem(str(e))
+        if typing_in in self.entries:
+            self.entries[typing_in].focus_set()
+            self.entries[typing_in].icursor("end")
+
+    def draw_problem(self, text: str) -> None:
+        log.error("%s", text)
+        self.label(self.row(self.body, 14), "The settings can't be read. Please fix the file, then try again.").pack(
+            side="left")
+        self.label(self.row(self.body), text, "bad", self.f_small, wraplength=self.px(460)).pack(side="left")
+        r = self.row(self.body, 10)
+        self.button(r, "Try again", self.render, "primary").pack(side="left")
+        self.button(r, "Open config folder", lambda: os_module().open_path(str(cfgmod.config_dir()))).pack(
+            side="left", padx=self.px(6))
 
     def go(self, section: str) -> None:
         self.section = section
         self.notes.clear()
         self.failed.clear()
-        self.keys.clear()
+        self.drafts.clear()
         self.replacing = self.confirming = None
         self.canvas.yview_moveto(0)
         self.render()
@@ -211,7 +236,7 @@ class SettingsWindow:
     def draw_key(self, name: str) -> None:
         p, info = PROVIDERS[name], settings.key_info(self.cfg, name)
         block, head = self.card(p.title)
-        busy = self.busy == name
+        busy = name in self.busy
         if busy:
             icon, color, status = "minus", "muted", "Testing…"
         elif info:
@@ -239,10 +264,8 @@ class SettingsWindow:
                 self.label(self.row(block), text, "muted", self.f_small, wraplength=self.px(440)).pack(side="left")
         elif not busy:
             r = self.row(block, 8)
-            entry = self.entry(r, "Paste your new key here" if info else "Paste your key here",
-                               lambda: self.save_key(name, entry.get()), secret=True, text=self.keys.get(name, ""))
-            entry.var.trace_add(  # type: ignore[attr-defined]
-                "write", lambda *a: self.keys.__setitem__(name, entry.get()))
+            entry = self.entry(r, f"key-{name}", "Paste your new key here" if info else "Paste your key here",
+                               lambda: self.save_key(name, entry.get()), secret=True)
             if info:
                 self.button(r, "Cancel", self.cancel_replace).pack(side="right")
             self.button(r, "Save", lambda: self.save_key(name, entry.get()), "primary").pack(
@@ -265,7 +288,7 @@ class SettingsWindow:
         if self.replacing:
             self.notes.pop(f"key-{self.replacing}", None)
             self.failed.discard(self.replacing)
-            self.keys.pop(self.replacing, None)
+            self.drafts.pop(f"key-{self.replacing}", None)
         self.replacing = None
         self.render()
 
@@ -290,7 +313,7 @@ class SettingsWindow:
             switched = settings.set_key(self.cfg, name, key)
             self.replacing = None
             self.failed.discard(name)
-            self.keys.pop(name, None)
+            self.drafts.pop(f"key-{name}", None)
             return ("Key saved." + (f" {PROVIDERS[name].title} is now used for polishing." if switched else "") + extra)
 
         self.change(f"key-{name}", change)
@@ -322,11 +345,9 @@ class SettingsWindow:
             self.note(f"model-{name}", block)
             if has_key:
                 r = self.row(block, 10)
-                busy = self.busy == name
-                entry = self.entry(r, "Model name, as the provider spells it",
-                                   lambda n=name: self.add_model(n), text=self.drafts.get(name, ""))
-                entry.var.trace_add(  # type: ignore[attr-defined]
-                    "write", lambda *a, n=name, e=entry: self.drafts.__setitem__(n, e.get()))
+                busy = name in self.busy
+                entry = self.entry(r, f"model-{name}", "Model name, as the provider spells it",
+                                   lambda n=name: self.add_model(n))
                 self.button(r, "Testing…" if busy else "Add model", lambda n=name: self.add_model(n),
                             enabled=not busy).pack(side="right", padx=(self.px(6), 0))
                 entry.pack(side="left", fill="x", expand=True)
@@ -359,13 +380,14 @@ class SettingsWindow:
                         f"model-{name}", lambda: (settings.set_model(self.cfg, name, m.name), "")[1]))
 
     def add_model(self, name: str) -> None:
-        model, where = self.drafts.get(name, "").strip(), f"model-{name}"
+        where = f"model-{name}"
+        model = self.drafts.get(where, "").strip()
         if not model:
             return self.say(where, "bad", "Type a model name first.")
 
         def add() -> str:
             settings.add_model(self.cfg, name, model)
-            self.drafts.pop(name, None)
+            self.drafts.pop(where, None)
             return f"{model} added."
 
         if any(m.name == model for m in settings.models(self.cfg, name)):
@@ -385,13 +407,19 @@ class SettingsWindow:
         tk.Frame(self.body, bg=C["bg"], height=self.px(10)).pack()
         r = self.row(self.body, 10)
         self.label(r, "Hotkey", width=20).pack(side="left")
-        entry = self.entry(r, "Ctrl+Alt+J", lambda: save(), text=settings.pretty_hotkey(self.cfg.hotkey))
+        entry = self.entry(r, "hotkey", "Ctrl+Alt+J", lambda: save(), text=settings.pretty_hotkey(self.cfg.hotkey))
         entry.configure(width=18)
         entry.pack(side="left")
 
         def save() -> None:
             text = entry.get()
-            self.change("hotkey", lambda: (settings.set_hotkey(self.cfg, text), "Hotkey saved.")[1])
+
+            def change() -> str:
+                settings.set_hotkey(self.cfg, text)
+                self.drafts.pop("hotkey", None)
+                return "Hotkey saved."
+
+            self.change("hotkey", change)
 
         self.button(r, "Save", save).pack(side="left", padx=self.px(6))
         self.note("hotkey", self.body)
@@ -431,9 +459,9 @@ class SettingsWindow:
 
     def run_check(self, name: str, done: Callable[[settings.Check], None], **kw: Any) -> None:
         """``settings.check`` on a worker thread; ``done`` runs back on the UI thread."""
-        if self.busy:
+        if name in self.busy:
             return
-        self.busy = name
+        self.busy.add(name)
         self.notes.pop(f"key-{name}", None)
         self.render()
         cfg = self.cfg
@@ -446,7 +474,7 @@ class SettingsWindow:
                 result = settings.Check("Failed", f"{type(e).__name__}: {e}")
 
             def finish() -> None:
-                self.busy = None
+                self.busy.discard(name)
                 done(result)
 
             self.app.call_soon(finish)
@@ -463,6 +491,7 @@ class SettingsWindow:
     def watch_raise(self) -> None:
         if _raise_file().exists():
             _raise_file().unlink(missing_ok=True)
+            self.render()
             self.to_front()
         self.win.after(400, self.watch_raise)
 

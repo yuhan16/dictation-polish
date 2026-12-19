@@ -47,13 +47,14 @@ class Outcome(enum.Enum):
     CANCELLED = "cancelled"
     WINDOW_CHANGED = "window changed"
     TEXT_CHANGED = "text changed"
+    NOT_RELEASED = "modifier keys were held down"
     SUSPICIOUS = "result looked suspicious"
     ERROR = "error"
 
     @property
     def shows_result(self) -> bool:
         """Outcomes where we have a polished text but didn't paste it."""
-        return self in (Outcome.WINDOW_CHANGED, Outcome.TEXT_CHANGED, Outcome.SUSPICIOUS)
+        return self in (Outcome.WINDOW_CHANGED, Outcome.TEXT_CHANGED, Outcome.NOT_RELEASED, Outcome.SUSPICIOUS)
 
 
 @dataclass
@@ -190,8 +191,14 @@ class PolishCycle:
             start = len(draft) - len(draft.lstrip())
             result = draft[:start] + result + draft[len(draft.rstrip()):]
 
-        # CHECK: same window, same text. Anything the user copied meanwhile is
+        # CHECK: no keys held that would turn ours into other shortcuts (the user may just have
+        # pressed the hotkey to cancel), same window, same text. Anything the user copied meanwhile is
         # saved again so we restore that, not the older clipboard.
+        released = self.p.modifiers_released(self.timing.modifier_release_timeout)
+        if cancel.is_set():
+            return done(Outcome.CANCELLED, draft=draft, result=result, mode=mode)
+        if not released:
+            return done(Outcome.NOT_RELEASED, draft=draft, result=result, mode=mode)
         if self.p.foreground_window() != window:
             return done(Outcome.WINDOW_CHANGED, draft=draft, result=result, mode=mode)
         saved = self.p.clipboard_get_text()
@@ -200,11 +207,12 @@ class PolishCycle:
         except Exception:
             self._restore(saved)
             raise
-        if reread != draft or cancel.is_set():
+        released = reread != draft or self.p.modifiers_released(self.timing.modifier_release_timeout)
+        if reread != draft or not released or cancel.is_set():
             self._restore(saved)
-            if cancel.is_set():
-                return done(Outcome.CANCELLED, draft=draft, result=result, mode=mode)
-            return done(Outcome.TEXT_CHANGED, draft=draft, result=result, mode=mode)
+            outcome = (Outcome.CANCELLED if cancel.is_set() else
+                       Outcome.TEXT_CHANGED if reread != draft else Outcome.NOT_RELEASED)
+            return done(outcome, draft=draft, result=result, mode=mode)
 
         # WRITE
         self.p.clipboard_set_text(result)

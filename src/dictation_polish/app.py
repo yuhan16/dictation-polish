@@ -68,7 +68,7 @@ def _run(cfg: cfgmod.Config) -> int:
         if not cfg.ui.get("show_button", True):
             controller.button.hide()
         controller.start_hotkey()
-        if cfg.backend in settings.PROVIDERS and not any(settings.key_info(cfg, n) for n in settings.PROVIDERS):
+        if cfg.backend in settings.PROVIDERS and not any(map(controller.has_key, settings.PROVIDERS)):
             controller.open_settings()  # nothing works without a key, so ask for one
         problem = platform.missing_permission()
         if problem:

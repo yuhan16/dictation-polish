@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import subprocess
 import threading
 from typing import Any, Callable
 
@@ -43,7 +42,6 @@ class Controller:
         self.log_dir = log_dir
         self.button: Any = None
         self.hotkey: Any = None
-        self._settings_process: subprocess.Popen | None = None
         self._lock = threading.Lock()
         self._cancel: threading.Event | None = None
         self._backend: backends.Backend | None = None
@@ -158,7 +156,7 @@ class Controller:
                                  command=lambda: None)
         for name, p in settings.PROVIDERS.items():
             menu.add_command(label=p.title, state="disabled")
-            if not settings.key_info(self.cfg, name):
+            if not self.has_key(name):
                 menu.add_command(label="Add API key…", command=self.open_settings, icon="plus")
                 continue
             for m in settings.models(self.cfg, name):
@@ -181,6 +179,13 @@ class Controller:
         command("Hide button (hotkey still works)", self.hide_button, "eye-off")
         command("Quit", self.app.quit, "power")
 
+    def has_key(self, name: str) -> bool:
+        try:
+            return bool(settings.key_info(self.cfg, name))
+        except cfgmod.ConfigError as e:  # .env can't be read; the settings window says so
+            log.error("%s", e)
+            return False
+
     def select_model(self, name: str, model: str) -> None:
         try:
             settings.set_model(self.cfg, name, model)
@@ -191,23 +196,28 @@ class Controller:
 
     def open_settings(self) -> None:
         """The window is its own process: one Tk window for every OS, also next to the AppKit button."""
-        running = self._settings_process
-        if running is not None and running.poll() is None:
-            log.info("settings already open")  # the new process below brings it to the front
         try:
-            self._settings_process = launch.spawn("settings")
+            process = launch.spawn("settings")  # if it is open already, this brings it to the front
         except OSError:
-            log.exception("could not open the settings")
+            log.exception("could not start the settings window")
+            return
+
+        def watch() -> None:
+            if process.wait():
+                log.error("the settings window failed (exit code %s); see settings.log", process.returncode)
+                self.last_message = "the settings window could not open; see settings.log in the log folder"
+                self._set_button("fail", flash_ms=ERROR_MS)
+
+        threading.Thread(target=watch, name="settings-watch", daemon=True).start()
 
     def reload(self) -> str:
         """Read config.toml and .env again after the settings changed. On the UI thread."""
         old, self.cfg = self.cfg, cfgmod.load(self.cfg.path)
-        cfgmod.reload_env_file()
         self._backend = None
         if self.button and self.cfg.ui.get("show_button", True) != old.ui.get("show_button", True):
             self.show_button() if self.cfg.ui.get("show_button", True) else self.hide_button()
         log.info("settings reloaded (backend=%s, model=%s)", self.cfg.backend, self.cfg.backend_model())
-        if self.cfg.hotkey != old.hotkey:
+        if self.cfg.hotkey != old.hotkey or self.hotkey is None:  # None: the last one was taken; try again
             if self.hotkey:
                 self.hotkey.stop()
             if not self.start_hotkey():

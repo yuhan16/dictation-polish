@@ -69,6 +69,54 @@ def test_menu_offers_to_add_a_missing_key(monkeypatch):
     assert rows[at + 1][0] == "Add API key…" and "deepseek-flash" not in [r[0] for r in rows]
 
 
+class _Platform:
+    """A hotkey that another app holds the second time."""
+
+    def __init__(self):
+        self.tries = 0
+
+    def make_hotkey(self, spec, callback):
+        self.tries += 1
+        if self.tries == 2:
+            raise OSError("taken")
+        return type("Hotkey", (), {"start": lambda self: None, "stop": lambda self: None})()
+
+
+def test_reload_tries_a_failed_hotkey_again():
+    from dictation_polish import config, settings
+    from dictation_polish.controller import Controller
+
+    c = Controller(config.load(), None, _Platform(), None, "")
+    c.start_hotkey()
+    settings.set_hotkey(config.load(), "Ctrl+Alt+K")
+    assert "could not use the hotkey" in c.reload()
+    assert c.hotkey is None
+    assert c.reload() == "ok"
+    assert c.hotkey is not None
+
+
+def test_unreadable_keys_do_not_break_the_menu(monkeypatch):
+    from dictation_polish import config
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    cfg = config.load()
+    config.env_file_path().write_text("OPENAI_API_KEY=x", encoding="utf-16")
+    assert "Settings…" in [r[0] for r in _menu_rows(cfg)]
+
+
+def test_failed_settings_window_is_reported(monkeypatch):
+    from dictation_polish import config, controller
+
+    states = []
+    c = controller.Controller(config.load(), None, None, None, "")
+    c.button = type("Button", (), {"set_state": lambda self, *a: states.append(a[0])})()
+    process = type("Process", (), {"returncode": 1, "wait": lambda self: 1})()
+    monkeypatch.setattr(controller.launch, "spawn", lambda *a: process)
+    c.open_settings()
+    assert wait_until(lambda: states == ["fail"])
+    assert "settings.log" in c.last_message
+
+
 class _FakeTk:
     def __init__(self, fontsystem):
         self.fontsystem = fontsystem
@@ -123,6 +171,7 @@ def test_short_error_labels():
         "DeepSeek: HTTP 402 Insufficient Balance": "No quota",
         "DeepSeek: HTTP 400 Model Not Exist": "Bad model",
         "Accessibility permission is missing: ...": "No permission",
+        "OpenAI: HTTP 403 Project `p` does not have access to model `gpt-x`": "Bad model",
         "OpenAI: HTTP 401 Incorrect API key provided": "Bad API key",
         "OpenAI: HTTP 429 You exceeded your current quota": "No quota",
         "OpenAI: HTTP 429 Rate limit reached": "Rate limited",
@@ -200,6 +249,10 @@ def test_button_returns_when_its_monitor_is_gone():
         assert wait_until(lambda: app.root.update() or b.win.winfo_x() >= 0)
         assert button((-500, 100)).win.winfo_x() >= 0
         assert button((300, 100)).win.winfo_x() == 300
+        monitors[:] = [(0, 0, 900, 1000), (900, 0, 500, 600)]  # nothing is shown below the second one
+        for position in (None, (1200, 900)):
+            b = button(position)
+            assert area(b.win.winfo_x(), b.win.winfo_y())
     finally:
         app.destroy()
         tk_ui._photos.clear()

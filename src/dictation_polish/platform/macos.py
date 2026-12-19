@@ -218,13 +218,13 @@ class MacPlatform(BasePlatform):
         app = NSWorkspace.sharedWorkspace().frontmostApplication()
         return int(app.processIdentifier()) if app is not None else None
 
-    def modifiers_down(self) -> bool:
+    def held_modifiers(self) -> set[str]:
         import Quartz
 
         flags = Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState)
-        mask = (Quartz.kCGEventFlagMaskCommand | Quartz.kCGEventFlagMaskAlternate
-                | Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskShift)
-        return bool(flags & mask)
+        return {name for name, mask in (
+            ("cmd", Quartz.kCGEventFlagMaskCommand), ("alt", Quartz.kCGEventFlagMaskAlternate),
+            ("ctrl", Quartz.kCGEventFlagMaskControl), ("shift", Quartz.kCGEventFlagMaskShift)) if flags & mask}
 
     def accessibility_granted(self, prompt: bool = False) -> bool:
         """``prompt`` lets macOS show its "wants to control this computer" dialog."""
